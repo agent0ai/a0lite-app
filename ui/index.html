@@ -43,13 +43,17 @@
         <h1>What are we working on?</h1>
       </div>
       <div id="bottom">
+        <div id="pending" hidden></div>
         <div id="composer">
           <div id="commands" role="listbox" aria-label="Slash commands" hidden></div>
           <div id="files"></div>
           <textarea id="prompt" aria-controls="commands" aria-autocomplete="list" rows="2" placeholder="Message A0 Lite…&#10;/ for commands"></textarea>
           <div class="row">
             <button id="attach" data-i="clip" title="Attach files"></button
-            ><button id="model" data-i="model"></button><button id="send" title="Send"></button>
+            ><button id="model" data-i="model"></button><span id="steering" hidden>
+              <button id="queue" title="Queue for next turn (Tab)">Tab <span>Queue</span></button>
+              <button id="wait" title="Send after next tool call (Enter)" aria-label="Send after next tool call" data-i="send"></button>
+            </span><button id="send" title="Send"></button>
           </div>
         </div>
       </div>

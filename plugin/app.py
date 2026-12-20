@@ -20,6 +20,85 @@ def native(call):
     call.result["app"] = "You're running in the A0 Lite native app."
 
 
+# Pipe ends after a single turn. Use the CLI's live steering list for Enter,
+# but let the desktop launch queued turns and retain unsent items on failure.
+turn_id = None
+
+
+class Waiting(str):
+    """A normal CLI steering message with a desktop identity, even for identical text."""
+
+
+@before("extensions.agent.turn")
+def steering_ready(call):
+    from plugins.a0lite.pipe.extensions import pipe
+
+    global turn_id
+    if pipe.output:
+        turn_id = uuid4().hex
+        pipe.write({"steering": turn_id})
+
+
+@after("extensions.agent.turn", order=-100)
+def steering_done(call):
+    from extensions import steer
+
+    global turn_id
+    turn_id = None
+    steer.waiting[:] = [item for item in steer.waiting if not isinstance(item, Waiting)]
+
+
+@after("extensions.input.echo")
+def joined(call):
+    from plugins.a0lite.pipe.extensions import pipe
+
+    if call.args and isinstance(item := call.args[0], Waiting):
+        pipe.write({"joined": item.uid})
+
+
+@before("extensions.session.receive")
+def receive_steering(call):
+    from core import kernel
+    from extensions import steer
+
+    data, reply = call.args
+    if data.get("type") != "app-steer":
+        return
+    call.result = None
+    if not turn_id or data.get("turn") != turn_id or not kernel.busy():
+        return reply(False)
+    if data.get("take"):
+        ids = set(data["take"])
+        if not ids.issubset(item.uid for item in steer.waiting if isinstance(item, Waiting)):
+            return reply(False)  # already delivered, never put it back in the editor
+        steer.waiting[:] = [item for item in steer.waiting if getattr(item, "uid", None) not in ids]
+        if data.get("interrupt"):
+            kernel.turn.cancel()
+    else:
+        for entry in data["add"]:
+            item = Waiting(entry["text"])
+            item.uid = entry["id"]
+            steer.add(item)
+    reply(True)
+
+
+async def steer_request(data):
+    from extensions import session
+
+    chat_file(data["session"])  # validate the id before addressing the socket
+    try:
+        async with asyncio.timeout(5):
+            reader, writer = await session.connect(data["session"])
+            try:
+                writer.write((json.dumps(dict(data, type="app-steer")) + "\n").encode())
+                await writer.drain()
+                return json.loads(await reader.readline() or b"false") is True
+            finally:
+                writer.close()
+    except OSError:
+        return False  # the turn exited before this request arrived
+
+
 # Pipe suppresses the terminal progress renderer. Forward the same state changes,
 # not the contents of the model's reasoning or partial tool arguments.
 phase = ""
@@ -313,6 +392,9 @@ def branch_chat(data):
     # Compaction archives earlier generations as messages.1.jsonl, messages.2.jsonl, ...
     archives = sorted((p for p in source.glob("messages.*.jsonl") if p.stem.removeprefix("messages.").isdigit()),
                       key=lambda p: int(p.stem.removeprefix("messages.")))
+    text = data["text"]
+    if data.get("steered"):
+        text = config.prompt("steer").strip().replace("{message}", text)
     remaining = data["occurrence"]
     if not isinstance(remaining, int) or remaining < 1:
         raise ValueError("Invalid message occurrence")
@@ -327,7 +409,7 @@ def branch_chat(data):
                 content = message.get("content")
                 if isinstance(content, list):
                     content = next((part.get("text") for part in content if part.get("type") == "text"), None)
-                if message["role"] == data["role"] and content == data["text"]:
+                if message["role"] == data["role"] and content == text:
                     remaining -= 1
                     if not remaining:
                         break
@@ -361,6 +443,8 @@ async def state(args):
     data = json.load(sys.stdin)
     root = paths.personal(Path.cwd()) if data.get("project") else paths.personal()
     match data.get("action"):
+        case "steer":
+            return print(json.dumps(await steer_request(data)))
         case "branch-chat":
             return print(json.dumps({"session": branch_chat(data)}))
         case "delete-chats":

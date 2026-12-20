@@ -85,6 +85,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert state(**start)['model'] == 'override' and state()['model'] == 'chosen'
     state(action='settings', project=True, inherit=True)
     assert state(**start)['provider'] == 'openai' and state(**start)['model'] == 'override'
+    assert state(action='steer', **start, turn='expired', take=['missing'], interrupt=True) is False
     history = [dict(role='user', content='First'), dict(role='assistant', content='OK'),
                dict(role='user', content='Second'), dict(role='assistant', content='OK'),
                dict(role='user', content='Later')]

@@ -294,8 +294,8 @@ async function select(p, c = { messages: [], offset: 0 }, keepDraft = false) {
     c.offset = last?.key[1] || 0;
   }
   if (chat && chat !== c) releaseHistory(chat);
+  if (chat?.title) drafts.set(chat, { text: input.value, files, height: input.style.height });
   if (!keepDraft) {
-    if (chat?.title) drafts.set(chat, { text: input.value, files, height: input.style.height });
     const draft = drafts.get(c);
     input.value = draft?.text || '';
     input.style.height = draft?.height || '';
@@ -969,7 +969,7 @@ function promptText(m) {
 }
 let branching = false;
 async function branchChat(m, index) {
-  if (turns.has(chat) || branching) return;
+  if (branching || !chat.session || turns.get(chat)?.partial === m) return;
   const p = project, source = chat;
   branching = true;
   const branch = { history: crypto.randomUUID(), lastInteraction: Date.now() };
@@ -977,10 +977,10 @@ async function branchChat(m, index) {
     const text = promptText(m);
     let occurrence = 0;
     await visitMessages(source, item => {
-      if (item.role === m.role && promptText(item) === text) occurrence++;
+      if (item.role === m.role && !!item.steered === !!m.steered && promptText(item) === text) occurrence++;
     }, index);
     const result = await scopedRequest(p)({
-      action: 'branch-chat', session: source.session, role: m.role, text, occurrence,
+      action: 'branch-chat', session: source.session, role: m.role, text, occurrence, steered: !!m.steered,
     });
     branch.session = result.session;
     await visitMessages(source, null, index, branch.history);
@@ -1087,7 +1087,7 @@ function mount(start, earlier) {
     thread.scrollTop = box.children[chunk].offsetTop - box.offsetTop;
 }
 function paintMessages(only) {
-  const busy = turns.has(chat);
+  const turn = turns.get(chat);
   box.style.paddingTop = `${20 + windowStart * estimate}px`;
   const below = (lengthOf(chat) - windowStart - visible.size) * estimate;
   box.style.paddingBottom = below ? `${below}px` : '';
@@ -1098,7 +1098,7 @@ function paintMessages(only) {
       continue;
     }
     const branch = node.lastChild.querySelector('.branch');
-    if (branch) branch.disabled = busy || !chat.session;
+    if (branch) branch.disabled = !chat.session || turn?.partial === m;
     node = node.firstChild;
     if (node.source === m.text) continue;
     node.source = m.text;
@@ -1145,7 +1145,8 @@ function render(streaming = false) {
   $('send').innerHTML = icon(busy ? 'stop' : 'send');
   $('model').disabled = busy;
   $('send').title = busy ? 'Stop' : 'Send';
-  input.disabled = busy || !ready;
+  input.disabled = !ready;
+  if (!streaming) paintPending();
   $('send').disabled = !ready || (busy && !turn.session);
   if (follow) thread.scrollTop = thread.scrollHeight;
 }
@@ -1284,6 +1285,7 @@ function attachments(paths = []) {
     draft.append(tile);
   }
   collectAssets(draft);
+  steeringControls();
 }
 $('attach').onclick = async () => attachments((await dialog.open({ multiple: true })) || []);
 webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -1344,10 +1346,23 @@ input.onfocus = suggestCommands;
 input.oninput = () => {
   input.style.height = 'auto';
   input.style.height = `${Math.max(56, input.scrollHeight)}px`;
+  steeringControls();
   suggestCommands();
 };
 input.onkeydown = (e) => {
   if (e.isComposing || e.shiftKey) return;
+  if (!e.metaKey && !e.altKey && !e.ctrlKey && /^F[2-5]$/.test(e.key)) {
+    const list = e.key < 'F4' ? 'waiting' : 'queued';
+    const items = outboxes.get(chat)?.[list];
+    if (items?.length) {
+      e.preventDefault();
+      return movePending(list, e.key === 'F3' || e.key === 'F5');
+    }
+  }
+  if (e.key === 'Tab' && !e.metaKey && !e.altKey && !e.ctrlKey && turns.has(chat) && (input.value.trim() || files.length)) {
+    e.preventDefault();
+    return submitPending('queued');
+  }
   if (!commands.hidden) {
     const rows = commands.children;
     if (e.key === 'Escape') {
@@ -1429,9 +1444,126 @@ function turnProgress(owner, cwd) {
   }, 1000);
   return { cwd, state, paint, stop: () => clearInterval(clock) };
 }
+// A Pipe owns one turn. Keep the two lists with its chat, not the visible composer.
+const outboxes = new WeakMap();
+function outbox(owner) {
+  if (!outboxes.has(owner)) outboxes.set(owner, { waiting: [], queued: [] });
+  return outboxes.get(owner);
+}
+function steeringControls() {
+  $('steering').hidden = !turns.has(chat) || input.value.trimStart().startsWith('/') || (!input.value.trim() && !files.length);
+}
+function paintPending() {
+  steeringControls();
+  const turn = turns.get(chat);
+  const area = $('pending');
+  area.replaceChildren();
+  for (const [list, label] of [['waiting', 'Sending'], ['queued', 'Queued']]) {
+    const waiting = list === 'waiting';
+    const items = outbox(chat)[list];
+    if (!items.length) continue;
+    const row = el('div', '', 'row');
+    const previews = el('div', '', 'previews');
+    row.append(el('small', label));
+    for (const item of items) {
+      const text = [item.text, ...item.files.map(f => f.split('/').pop())].filter(Boolean).join(' · ');
+      const preview = el('div', text, 'ellipsis');
+      preview.title = text;
+      previews.append(preview);
+    }
+    function action(title, glyph, edit) {
+      const b = button('', () => movePending(list, edit), '', glyph);
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.disabled = items.some(item => item.moving) || (waiting && !!turn && (turn.ended || (!edit && !turn.token)));
+      row.append(b);
+    }
+    action(waiting ? 'Edit all waiting messages (F3)' : 'Edit all queued messages (F5)', 'edit', true);
+    action(!turn ? 'Send all' : waiting ? 'Interrupt and send all now (F2)' : 'Move all to Sending (F4)', 'send', false);
+    row.append(previews);
+    area.append(row);
+  }
+  area.hidden = !area.childElementCount;
+  if (follow) thread.scrollTop = thread.scrollHeight;
+}
+function clearComposer() {
+  input.value = '';
+  input.style.height = '';
+  files = [];
+  attachments();
+  input.focus();
+}
+function submitPending(list) {
+  const text = input.value.trim();
+  if (!turns.has(chat) || (!text && !files.length)) return;
+  if (text.startsWith('/')) return notice('Run commands between turns.');
+  const item = { id: crypto.randomUUID(), text, files };
+  outbox(chat)[list].push(item);
+  clearComposer();
+  if (list === 'waiting') deliver(chat, [item]);
+  paintPending();
+}
+$('queue').onclick = () => submitPending('queued');
+$('wait').onclick = () => submitPending('waiting');
+
+// Serialize additions and withdrawals so an edit cannot overtake the original.
+function steer(turn, data, done) {
+  turn.writes = turn.writes.then(async () => {
+    const accepted = await appRequest({ action: 'steer', session: turn.session, turn: turn.token, ...data });
+    done?.(accepted);
+  }).catch(notice);
+  return turn.writes;
+}
+function deliver(owner, items) {
+  const turn = turns.get(owner);
+  if (!turn?.token || turn.ended || !items.length) return;
+  steer(turn, { add: items.map(item => ({ id: item.id, text: promptText(item) })) });
+}
+function combined(items) {
+  return { text: items.map(i => i.text).filter(Boolean).join('\n\n'), files: items.flatMap(i => i.files) };
+}
+function movePending(list, edit) {
+  const owner = chat, turn = turns.get(owner), box = outbox(owner);
+  const items = box[list].slice();
+  if (!items.length || items.some(item => item.moving)) return;
+  function move() {
+    box[list] = box[list].filter(item => !items.includes(item));
+    const message = combined(items);
+    if (edit) {
+      const draft = owner === chat ? { text: input.value, files } : drafts.get(owner) || {};
+      const merged = combined([...items, { text: draft.text, files: draft.files || [] }]);
+      if (owner === chat) {
+        input.value = merged.text;
+        attachments(merged.files);
+        input.oninput();
+        input.focus();
+      } else drafts.set(owner, merged);
+    } else if (!turn) runTurn(owner, project.cwd, message);
+    else if (list === 'queued') {
+      box.waiting.push(...items);
+      deliver(owner, items);
+    } else turn.immediate = message;
+    if (owner === chat) paintPending();
+  }
+  if (list === 'queued' || !turn) return move();
+  if (turn.ended) return;
+  if (!turn.token) {
+    if (edit) move();
+    return;
+  }
+  for (const item of items) item.moving = true;
+  paintPending();
+  steer(turn, { take: items.map(i => i.id), interrupt: !edit }, accepted => {
+    if (accepted) move();
+  }).finally(() => {
+    for (const item of items) delete item.moving;
+    if (owner === chat) paintPending();
+  });
+}
 async function send() {
   const text = input.value.trim();
-  if (turns.has(chat) || branching || !ready || (!text && !files.length)) return;
+  if (branching || !ready || (!text && !files.length)) return;
+  if (turns.has(chat)) return submitPending('waiting');
   if (text === '/') {
     input.focus();
     return suggestCommands();
@@ -1453,22 +1585,24 @@ async function send() {
     chatRows.get(chat).scrollIntoView({ block: 'nearest' });
   }
   follow = true;
-  const owner = chat, messages = owner.messages;
+  const message = { text, files };
+  clearComposer();
+  return runTurn(chat, project.cwd, message);
+}
+async function runTurn(owner, cwd, { text, files }) {
+  const messages = owner.messages;
   owner.lastInteraction = Date.now();
   messages.push({ role: 'user', text, files, at: owner.lastInteraction });
   const prompt = promptText(messages.at(-1));
-  input.value = '';
-  input.style.height = '';
-  files = [];
-  attachments();
-  const progress = turnProgress(owner, project.cwd);
+  const progress = turnProgress(owner, cwd);
+  progress.writes = Promise.resolve();
   turns.set(owner, progress);
   delete owner.unread;
   chatStatus(owner);
   persist(owner);
-  render();
+  if (owner === chat) render();
   save();
-  let pending, frame, fullPaint = false;
+  let pending, frame, fullPaint = false, success = false, interrupted = false;
   const steps = new Map();
   const events = new Channel();
   events.onmessage = (e) => {
@@ -1476,6 +1610,19 @@ async function send() {
       owner.session = progress.session = e.session;
       save();
     }
+    if (e.steering) {
+      progress.token = e.steering;
+      deliver(owner, outbox(owner).waiting);
+    }
+    if (e.joined) {
+      const { waiting } = outbox(owner);
+      const index = waiting.findIndex(item => item.id === e.joined);
+      if (index >= 0) {
+        const [{ text, files }] = waiting.splice(index, 1);
+        messages.push({ role: 'user', text, files, steered: true, at: Date.now() });
+      }
+    }
+    if (e.done || (e.code === 0 && e.output !== undefined)) success = true;
     if (e.phase) progress.state(e.phase);
     if (e.delta || e.assistant) {
       if (!pending && e.delta) progress.state('Writing');
@@ -1510,7 +1657,9 @@ async function send() {
       finishCall(step, output);
       steps.delete(id);
     }
-    if (e.output !== undefined || e.error)
+    progress.partial = pending;
+    if (e.error === 'Interrupted') interrupted = true;
+    else if (e.output !== undefined || e.error)
       messages.push({
         at: Date.now(), role: e.error || e.code ? 'error' : 'command',
         text: e.error || e.output.trim() || 'Done',
@@ -1533,8 +1682,17 @@ async function send() {
     messages.push({ role: 'error', text: String(e), at: Date.now() });
   } finally {
     progress.stop();
+    progress.ended = true;
+    await progress.writes;
+    if (interrupted && !progress.immediate)
+      messages.push({ role: 'error', text: 'Interrupted', at: Date.now() });
     owner.lastInteraction = Date.now();
     await persist(owner).catch(notice);
+    const box = outbox(owner);
+    let next = progress.immediate;
+    if (!next && success) next = box.waiting.length ? combined(box.waiting.splice(0)) : box.queued.shift();
+    for (const step of steps.values()) finishCall(step);
+    if (next) return runTurn(owner, cwd, next);
     turns.delete(owner);
     if (owner !== chat) releaseHistory(owner);
     else if (!saving.has(owner) && messages.length > windowSize) {
@@ -1543,7 +1701,6 @@ async function send() {
       owner.offset += trim;
       messages.splice(0, trim);
     }
-    for (const step of steps.values()) finishCall(step);
     if (owner === chat) {
       render();
       if (!modal.open) input.focus();

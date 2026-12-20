@@ -597,6 +597,26 @@ body:not(.empty) #bottom {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+#pending {
+  max-height: min(180px, 23vh);
+  overflow: auto;
+  scrollbar-width: thin;
+  padding: 0 8px 8px;
+  font-size: 13px;
+  color: var(--dim);
+}
+#pending .row { gap: 4px; align-items: flex-start; line-height: 24px; }
+#pending .row + .row { margin-top: 6px; }
+#pending small { width: 50px; flex: none; font-size: 12px; color: var(--quiet); }
+#pending .previews { flex: 1; min-width: 0; margin-left: 4px; }
+#pending button, #steering button { padding: 5px; color: var(--quiet); border-radius: 6px; }
+#pending button:hover, #steering button:hover { color: var(--fg); }
+#pending svg { width: 14px; height: 14px; }
+#steering { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+#steering + #send { margin-left: 0; }
+#steering[hidden] + #send { margin-left: auto; }
+#steering #queue { gap: 6px; font-size: 12px; }
+#steering #queue span { color: var(--dim); }
 #composer {
   position: relative;
   padding: 12px 10px 9px;

@@ -8,6 +8,7 @@ App-only bundled `a0lite/app` plugin. One concise native-app context section plu
 
 ## Local Contracts
 
+- During Pipe, issue a per-turn `steering` token. Route `app-state` action `steer` through the live CLI session; add or withdraw waiting messages by ID, emit `joined` on actual echo and leave follow-up turns to the UI. Match steered branch points using the CLI steering prompt.
 - Forward `phase` changes from agent state, tool-call generation and retry hooks during Pipe only. Send labels, not reasoning or partial arguments. Keep Compacting visible during the internal summary call.
 - During Pipe, follow each plain `tool` with `toolStart` (unique step ID, name, task-local arguments). Match `toolEnd` by ID, including status, elapsed seconds and result before model shortening. Never log transcripts.
 - `app-login` adapts Codex's device dialog to JSON label/error lines and stdin cancellation. Keep token writes in the private global root even for isolated turns. `app-state` exposes only sign-in status and model IDs for Codex. Hide both native commands from the slash picker.
