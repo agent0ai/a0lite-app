@@ -645,9 +645,13 @@ async function localMedia(url, signal) {
 // Keep each gallery entry tied to its source message, even outside the mounted window.
 async function viewMedia(selected) {
   const draft = !!selected.closest('#files');
-  const entries = [];
+  const bySource = new Map();
   function group(assets) {
-    for (const asset of assets) if (asset.kind) entries.push({ asset, assets, draft });
+    for (const asset of assets) {
+      // Keep first-seen order but use the clicked occurrence for message actions.
+      if (asset.kind && (asset === selected.asset || !bySource.has(asset.source)))
+        bySource.set(asset.source, { asset, assets, draft });
+    }
   }
   function mounted(scope) {
     group([...scope.querySelectorAll('.asset')].map(item => item.asset));
@@ -666,6 +670,7 @@ async function viewMedia(selected) {
       group(assets);
     });
   }
+  const entries = [...bySource.values()];
   let index = entries.findIndex(entry => entry.asset === selected.asset);
   if (index < 0 || !selected.isConnected) return;
   openPanel('Preview');
