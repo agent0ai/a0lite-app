@@ -32,6 +32,7 @@ The smoke test uses temporary homes and no model. WebKit keeps the project list 
 
 Under Settings → Runtime:
 
+- Desktop checks for updates at startup and every hour. The blue update button in the sidebar footer opens Runtime when an update is available. Turn off **Automatic check** to use manual checks only. Updates require confirmation.
 - **Check for updates** checks the desktop release and A0 Lite package together. Apply available updates with the same button. A0 Lite upgrades in place using the existing uv, Python and environment. The desktop restarts only for a desktop update. Local builds can still update A0 Lite.
 - **Reinstall runtime** downloads a fresh uv, Python and A0 Lite environment. Use it for repairs.
 - **Reset configuration** moves personal config and folder trust into a dated backup under `agent/`. Chats, project files and screenshots stay on disk.

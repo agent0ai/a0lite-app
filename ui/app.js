@@ -9,6 +9,7 @@ const icons = {
   copy: 'M8 8h13v13H8zM15 5V3H3v12h2',
   check: 'M4 13l5 5L20 6',
   branch: 'M6 4v16M6 14h6q6 0 6-6V4m-4 4 4-4 4 4',
+  upgrade: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20M12 16.5v-9m-4 4 4-4 4 4',
   archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   left: 'M15 5l-7 7 7 7',
@@ -1520,20 +1521,79 @@ function setupProgress(container, command) {
   } else show(1);
   return progress;
 }
+// Keep checks independent of the settings dialog. Only an explicit click installs.
+const components = [
+  { command: 'runtime_update', status: 'agentStatus', name: 'Runtime' },
+  { command: 'update', status: 'desktopStatus', name: 'Desktop' },
+];
+let updateTimer, checking = false, applying = false;
+function showUpdates() {
+  const pending = components.filter(item => item.target);
+  const updateNotice = $('updateNotice');
+  updateNotice.hidden = !pending.length;
+  if (pending.length) {
+    updateNotice.title = 'Updates available: ' + pending.map(item => `${item.name} ${item.target}`).join(', ');
+    updateNotice.setAttribute('aria-label', updateNotice.title);
+  }
+  const button = $('update');
+  if (!button || applying) return;
+  for (const item of components) {
+    const status = $(item.status);
+    status.textContent = checking ? 'Checking…' : item.target ? `${item.target} available` : item.label || '';
+    status.classList.toggle('available', !checking && !!item.target);
+  }
+  button.disabled = !ready || checking;
+  button.textContent = pending.length ? components[1].target ? 'Update and restart' : 'Update runtime' : 'Check for updates';
+  $('repair').disabled = $('reset').disabled = checking;
+}
+async function checkUpdates(manual = false) {
+  if (!ready || checking || applying) return;
+  checking = true;
+  showUpdates();
+  const button = $('update');
+  await Promise.all(components.map(async item => {
+    try {
+      item.target = await invoke(item.command, { target: null, progress: new Channel() });
+      item.label = item.target === null ? 'Local build' : 'Up to date';
+    } catch (error) {
+      // A temporary network error doesn't invalidate a previously found update.
+      item.label = 'Check failed';
+      if (manual && modal.open && button?.isConnected) notice(error);
+    }
+  }));
+  checking = false;
+  showUpdates();
+}
+function scheduleUpdates() {
+  clearInterval(updateTimer);
+  if (localStorage.autoUpdates === 'off') return;
+  checkUpdates();
+  updateTimer = setInterval(checkUpdates, 60 * 60 * 1000);
+}
+$('updateNotice').onclick = runtime;
 function runtime() {
   openPanel(
     'Settings',
     `<h3>Updates</h3>
     <div class="row component"><span id="desktop">Desktop</span><small id="desktopStatus"></small></div>
     <div class="row component"><span id="agent">Runtime</span><small id="agentStatus"></small></div>
-    <div class="row"><button id="update" class="primary">Check for updates</button></div>
+    <div class="row">
+      <label class="row" id="updatePreference"><input type="checkbox" role="switch" id="autoUpdates">Automatic check</label>
+      <button id="update" class="primary">Check for updates</button>
+    </div>
     <h3 id="maintenance">Recovery</h3>
     <div class="row"><button id="repair">Reinstall runtime</button><button id="reset" class="danger">Reset configuration</button></div>`,
   );
   const desktop = $('desktop'), agent = $('agent'), update = $('update');
   invoke('desktop_version').then(version => desktop.textContent = `Desktop ${version}`);
   if (info) agent.textContent = `Runtime ${info.version}`;
-  update.disabled = !ready;
+  const automatic = $('autoUpdates');
+  automatic.checked = localStorage.autoUpdates !== 'off';
+  automatic.onchange = () => {
+    localStorage.autoUpdates = automatic.checked ? 'on' : 'off';
+    scheduleUpdates();
+  };
+  showUpdates();
   function maintenanceBlocked() {
     if (!turns.size) return false;
     notice('Stop running chats before changing the runtime.');
@@ -1553,32 +1613,12 @@ function runtime() {
       notice(`Backup: ${folder}`);
     }
   };
-  const components = [
-    { command: 'runtime_update', status: $('agentStatus') },
-    { command: 'update', status: $('desktopStatus') },
-  ];
-  async function check(item) {
-    item.status.textContent = 'Checking…';
-    try {
-      item.target = await invoke(item.command, { target: null, progress: new Channel() });
-      item.status.textContent = item.target === null ? 'Local build' : item.target ? `→ ${item.target}` : 'Up to date';
-    } catch (error) {
-      item.status.textContent = 'Check failed';
-      if (modal.open && update.isConnected) notice(error);
-    }
-  }
   update.onclick = async () => {
     const pending = components.filter(item => item.target);
-    if (!pending.length) {
-      update.disabled = true;
-      await Promise.all(components.map(check));
-      if (components[1].target) update.textContent = 'Update and restart';
-      else if (components[0].target) update.textContent = 'Update runtime';
-      update.disabled = false;
-      return;
-    }
+    if (!pending.length) return checkUpdates(true);
     if (maintenanceBlocked()) return;
     // The desktop installer restarts the process, so update the runtime first.
+    applying = true;
     panel.inert = true;
     $('close').hidden = true;
     modal.oncancel = e => e.preventDefault();
@@ -1587,10 +1627,11 @@ function runtime() {
     update.after(progressBox);
     try {
       for (const item of pending) {
-        item.status.textContent = 'Updating…';
+        item.label = $(item.status).textContent = 'Updating…';
         const progress = setupProgress(progressBox, item.command);
         await invoke(item.command, { target: item.target, progress });
-        item.status.textContent = 'Up to date';
+        item.target = '';
+        item.label = 'Up to date';
         if (item.command === 'runtime_update') {
           await refresh();
           agent.textContent = `Runtime ${info.version}`;
@@ -1599,12 +1640,15 @@ function runtime() {
     } catch (error) {
       notice(error);
       for (const item of pending)
-        if (item.status.textContent === 'Updating…') item.status.textContent = 'Update failed';
+        if (item.label === 'Updating…') {
+          item.target = '';
+          item.label = 'Update failed';
+        }
     } finally {
-      for (const item of pending) item.target = null;
+      applying = false;
       progressBox.remove();
       update.hidden = false;
-      update.textContent = 'Check for updates';
+      showUpdates();
       panel.inert = false;
       $('close').hidden = false;
       modal.oncancel = null;
@@ -1709,6 +1753,9 @@ async function context(scoped, p = project, restore) {
 $('context').onclick = () => context(true);
 async function boot(repair) {
   ready = false;
+  clearInterval(updateTimer);
+  for (const item of components) item.target = item.label = '';
+  showUpdates();
   openPanel(repair ? 'Reinstalling the runtime' : 'Setting up A0 Lite');
   const progress = setupProgress(panel, 'install');
   $('close').hidden = true;
@@ -1723,6 +1770,7 @@ async function boot(repair) {
     modal.close();
     await select(p, p.chats[p.current]);
     await invoke('content_ready', { success: true });
+    scheduleUpdates();
     if (info && (!info.provider || !info.model) && !modal.open) settings(false);
   } catch (e) {
     await invoke('content_ready', { success: false });
