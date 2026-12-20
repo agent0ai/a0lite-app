@@ -4,7 +4,7 @@ Publish A0 Lite Desktop from version tags to GitHub Releases only.
 
 ## Ownership
 
-`workflows/release.yml` builds, signs and publishes. `release.py` validates tags and assembles content and the updater manifest. `desktop.png` is a native app capture with synthetic data.
+`workflows/release.yml` builds, signs and publishes. `release.py` validates tags and assembles content and the updater manifest. `desktop.png` shows a running chat and multiple color-coded projects in the native app with synthetic data. `FUNDING.yml` links GitHub Sponsors to agent0ai.
 
 ## Local Contracts
 

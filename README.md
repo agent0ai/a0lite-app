@@ -16,7 +16,7 @@
 
 A native desktop app for [Agent Zero Lite](https://github.com/agent0ai/a0lite). Group chats by project, run tasks in parallel and inspect the commands your agent runs.
 
-![A0 Lite running a follow-up task with several chats open](.github/desktop.png)
+![A0 Lite running a follow-up task with chats grouped under three color-coded projects](.github/desktop.png)
 
 ## Installation
 
