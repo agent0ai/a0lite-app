@@ -96,4 +96,4 @@ A0 Lite Desktop. Tauri embeds a static web UI and launches the published CLI wit
 - [src-tauri/AGENTS.md](src-tauri/AGENTS.md): native host, runtime, IPC and updater.
 - [plugin/AGENTS.md](plugin/AGENTS.md): CLI integration and scoped context.
 - [.github/AGENTS.md](.github/AGENTS.md): release automation, issue and PR triage, and README screenshot.
-- Root owns README, DEVELOPMENT.md, LICENSE, smoke.py and .gitignore.
+- Root owns README, CONTRIBUTING.md (in-house development and external contribution policy), DEVELOPMENT.md, LICENSE, smoke.py and .gitignore.
