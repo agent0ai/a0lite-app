@@ -8,6 +8,7 @@ Cargo package, build script, icons, app config and runtime installer. `.github/`
 
 ## Local Contracts
 
+- `src/files.rs` owns file availability, open/reveal, native save dialogs and copy-only GTK/AppKit drag (`src/drag.m`). Keep blocking work off the UI thread. Never overwrite originals or existing copies. Reject recursive destinations, nested links and special files. Fetch HTTP(S) or decode embedded images only for explicit export; clean temporary drag files on exit.
 - `copy_text` writes message text to the system clipboard. `paste` handles local paths, images and text.
 - `preview://localhost/` serves percent-encoded local image paths on the blocking pool. Limit to regular files up to 64 MiB with image signatures or SVG roots. Never serve arbitrary files. `open_link` accepts only HTTP(S) URLs and launches the system browser.
 - `login` runs one app-only `app-login` process, streaming device prompts over a channel. `cancel_login` signals stdin; `open_login` opens only the fixed OpenAI device URL.
@@ -28,7 +29,7 @@ Use native Tauri capabilities only for the main webview. No new shell or filesys
 
 ## Verification
 
-Root checks plus `cargo fmt --check` from this folder. Test release signing and in-place updates with two published versions before distribution.
+Root checks plus `cargo fmt --check` and `cargo test --locked` from this folder. Test release signing and in-place updates with two published versions before distribution.
 
 ## Child DOX Index
 

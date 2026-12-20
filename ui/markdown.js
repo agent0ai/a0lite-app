@@ -14,36 +14,58 @@ function add(parent, tag, text) {
   return node;
 }
 
-function source(path, cwd) {
-  if (web.test(path) || dataImage.test(path)) return path;
-  if (cwd) {
-    path = path.replace(/^(file|img):\/\//i, '');
-    if (/^[a-z][\w+.-]*:/i.test(path)) return;
-    try { path = decodeURIComponent(path); } catch { /* literal percent in a filename */ }
-    if (!path.startsWith('/')) path = `${cwd}/${path}`;
-  }
-  if (path.startsWith('/') && imagePath.test(path))
-    return 'preview://localhost' + path.split('/').map(encodeURIComponent).join('/');
+const downloadPath = /\.(?:pdf|zip|tar|gz|bz2|xz|7z|rar|dmg|appimage|docx?|xlsx?|pptx?|od[stp]|rtf|epub|txt|md|csv|tsv|json|jsonl|xml|ya?ml|mp[34]|mov|m4[av]|webm|wav|ogg|flac|avi|mkv|psd|tiff?|heic|stl|glb|ics)$/i;
+
+function decode(path) {
+  try { return decodeURIComponent(path); } catch { return path; }
 }
 
-export function preview(path, label, cwd, images) {
-  const src = source(path, cwd);
-  if (!src) return;
-  const alt = label || (dataImage.test(src) ? 'Image' : path.split('/').pop());
+function resolve(path, cwd) {
+  if (dataImage.test(path)) return path;
+  if (web.test(path)) {
+    try { return new URL(path).href; } catch { return; }
+  }
+  if (!path || path.startsWith('#') || path.startsWith('//')) return;
+  path = path.replace(/^(file|img):\/\//i, '');
+  if (/^[a-z][\w+.-]*:/i.test(path)) return;
+  path = decode(path.split(/[?#]/, 1)[0]);
+  if (!path) return;
+  if (!path.startsWith('/')) path = `${cwd}/${path}`;
+  return path.replace(/\/(?:\.\/|\/)+/g, '/').replace(/(.)\/$/, '$1');
+}
+
+// Keep references on rendered controls only. Gallery collection never loads files.
+export function attachment(original, label, images, replacements, image = false) {
+  const source = replacements?.get(original) || original;
+  const remote = web.test(source), embedded = dataImage.test(source);
+  const path = remote ? new URL(source).pathname : source;
+  const name = embedded ? 'Image' : path.split('/').filter(Boolean).pop() || '/';
+  const filename = remote ? decode(name) : name;
+  const alt = label || filename;
+  image ||= embedded || imagePath.test(path);
+  const src = image && (remote || embedded ? source :
+    'preview://localhost' + source.split('/').map(encodeURIComponent).join('/'));
   if (images) {
-    images.push({ src, alt });
+    if (src) images.push({ src, alt });
     return document.createDocumentFragment();
   }
   const button = document.createElement('button');
-  button.className = 'preview';
+  button.asset = { original, source, remote, embedded };
+  button.className = src ? 'asset preview' : 'asset chip';
+  button.title = embedded ? alt : source;
+  if (!src) {
+    add(button, 'span', alt === filename || label === source ? filename : `${alt} · ${filename}`);
+    return button;
+  }
   const img = add(button, 'img');
   img.alt = alt;
-  button.title = dataImage.test(src) ? img.alt : path;
   img.referrerPolicy = 'no-referrer';
   img.loading = 'lazy';
   img.onerror = () => {
-    button.disabled = true;
-    button.textContent = `Image unavailable · ${img.alt}`;
+    button.classList.replace('preview', 'chip');
+    button.classList.add('broken');
+    button.replaceChildren();
+    add(button, 'span', alt);
   };
   img.src = src;
   return button;
@@ -59,25 +81,33 @@ function prose(text) {
 }
 
 // A0 Lite also returns deliverables as absolute paths, often in text fences.
-function renderPaths(parent, text, images) {
-  const paths = text.trim().split('\n');
-  if (!paths.every(path => path.startsWith('/') && imagePath.test(path))) return false;
-  for (const path of paths) {
-    const figure = add(parent, 'figure');
-    figure.append(preview(path, null, null, images));
-    add(figure, 'figcaption', path);
-  }
-  return true;
+function standalone(path) {
+  if (!/^\/(?!\/)\S/.test(path) || /[|<>`;]|\s[-/]|\s&&/.test(path)) return false;
+  if (/^\/(?:usr\/(?:local\/)?)?s?bin\/\S+\s/.test(path)) return false;
+  return /(?:\.[\w+-]{1,16}|\/)$/.test(path) || /^\/(?:[^/\s]+\/)+[\w.-]+$/.test(path);
 }
 
-export function markdown(node, text, cwd, images) {
+export function markdown(node, text, cwd, images, replacements) {
+  function file(path, label, image) {
+    return attachment(path, label, images, replacements, image);
+  }
+  function renderPaths(parent, text) {
+    const paths = text.trim().split('\n');
+    if (!paths.every(standalone)) return false;
+    for (const path of paths) {
+      const figure = add(parent, 'figure');
+      figure.append(file(path));
+      if (imagePath.test(path)) add(figure, 'figcaption', path);
+    }
+    return true;
+  }
   function render(parent, tokens) {
     for (const t of tokens) {
       switch (t.type) {
         case 'space': break;
         case 'paragraph': {
           const single = t.tokens.length === 1 && t.tokens[0].type === 'codespan';
-          if (!renderPaths(parent, single ? t.tokens[0].text : t.text, images)) render(add(parent, 'p'), t.tokens);
+          if (!renderPaths(parent, single ? t.tokens[0].text : t.text)) render(add(parent, 'p'), t.tokens);
           break;
         }
         case 'heading': render(add(parent, `h${t.depth}`), t.tokens); break;
@@ -112,24 +142,31 @@ export function markdown(node, text, cwd, images) {
           break;
         }
         case 'code':
-          if (!/^(text|plaintext)?$/.test(t.lang || '') || !renderPaths(parent, t.text, images)) add(parent, 'pre', t.text);
+          if (!/^(text|plain|plaintext)?$/.test(t.lang || '') || !renderPaths(parent, t.text)) add(parent, 'pre', t.text);
           break;
-        case 'codespan': add(parent, 'code', t.text); break;
+        case 'codespan':
+          if (standalone(t.text)) parent.append(file(t.text));
+          else add(parent, 'code', t.text);
+          break;
         case 'link': {
-          if (web.test(t.href)) {
+          const path = resolve(t.href, cwd);
+          if (!path) render(parent, t.tokens);
+          else if (web.test(path) && (t.tokens.some(child => child.type === 'image') ||
+              ![imagePath, downloadPath].some(pattern => pattern.test(new URL(path).pathname)))) {
             const a = add(parent, 'a');
-            a.href = t.href;
-            a.title = t.href;
+            a.href = path;
+            a.title = path;
             render(a, t.tokens);
-          } else {
-            const image = preview(t.href, t.text, cwd, images);
-            if (image) parent.append(image);
-            else render(parent, t.tokens);
-          }
+          } else parent.append(file(path, prose(t.text)));
           break;
         }
-        case 'image': parent.append(preview(t.href, t.text, cwd, images) || t.raw); break;
+        case 'image': {
+          const path = resolve(t.href, cwd);
+          parent.append(path ? file(path, prose(t.text), true) : t.raw);
+          break;
+        }
         case 'text':
+          if (parent.tagName === 'LI' && tokens.length === 1 && renderPaths(parent, t.text)) break;
           if (t.tokens) render(parent, t.tokens);
           else parent.append(prose(t.text));
           break;

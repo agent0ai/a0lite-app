@@ -1,4 +1,4 @@
-import { markdown, preview } from './markdown.js';
+import { markdown, attachment } from './markdown.js';
 const {
   core: { invoke, Channel },
   dialog,
@@ -6,10 +6,12 @@ const {
 } = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
 const icons = {
+  download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   copy: 'M8 8h13v13H8zM15 5V3H3v12h2',
   check: 'M4 13l5 5L20 6',
   branch: 'M6 4v16M6 14h6q6 0 6-6V4m-4 4 4-4 4 4',
   upgrade: 'M12 2a10 10 0 1 1 0 20 10 10 0 1 1 0-20M12 16.5v-9m-4 4 4-4 4 4',
+  cleanup: 'M21 3l-9 9m-3-2 5 5-3 6H2l3-7zM5 14l6 7M15 21h6',
   archive: 'M3 4h18v5H3zM5 9v11h14V9M10 13h4',
   trash: 'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
   left: 'M15 5l-7 7 7 7',
@@ -344,8 +346,12 @@ function sidebarMenu(e, p, c) {
     button('New project', () => editProject(), '', 'plus'),
     button('Settings', () => $('settings').click(), '', 'settings'),
     button('Archived chats', archivedChats, '', 'archive'),
+    button('Cleanup', () => cleanup(), '', 'cleanup'),
     button(light ? 'Dark theme' : 'Light theme', () => theme(!light), '', light ? 'moon' : 'sun'),
   );
+  showMenu(e);
+}
+function showMenu(e) {
   document.body.append(menu);
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight - 8) + 'px';
@@ -406,17 +412,102 @@ function archivedChats() {
 }
 $('archive').onclick = archivedChats;
 
+$('cleanup').onclick = () => cleanup();
+async function cleanup(threshold = 30) {
+  if (branching) return;
+  openPanel('Cleanup', `<label class="row cleanup-days">Clean up chats older than
+    <input type="number" min="1" step="1" required aria-label="Days"> days.</label>`);
+  tabs({ Chats: null }, 'Chats');
+  const days = panel.querySelector('input');
+  days.value = threshold;
+  const count = el('p', 'Loading…');
+  const row = el('div', '', 'row');
+  const archive = button('Archive', () => apply(false), '', 'archive');
+  const remove = button('Delete', () => apply(true), 'danger', 'trash');
+  archive.disabled = remove.disabled = true;
+  row.append(archive, remove);
+  panel.append(count, row);
+  days.focus();
+  days.select();
+
+  // Existing workspaces have message timestamps but no chat-level timestamp.
+  const candidates = [];
+  for (const p of store.projects) {
+    for (const c of [...p.chats, ...(p.archived || [])]) {
+      if (turns.has(c) || !c.history) continue;
+      if (c.lastInteraction == null) {
+        const tail = c.messages || (await readHistory(c, undefined, true))?.value.messages;
+        if (!days.isConnected || !modal.open) return;
+        c.lastInteraction = tail?.findLast(m => m.at)?.at || 0;
+      }
+      if (c.lastInteraction > 0) candidates.push(c);
+    }
+  }
+  const archived = new Set(store.projects.flatMap(p => p.archived || []));
+  let matches;
+  function update() {
+    const cutoff = Date.now() - days.valueAsNumber * 86400000;
+    matches = days.validity.valid ? candidates.filter(c => c.lastInteraction < cutoff && !turns.has(c)) : [];
+    const active = matches.filter(c => !archived.has(c)).length;
+    archive.disabled = !active;
+    remove.disabled = !matches.length;
+    count.textContent = days.validity.valid ? `${active} active · ${matches.length - active} archived` : 'Enter a whole number of days.';
+  }
+  days.oninput = update;
+  update();
+
+  function apply(deleting) {
+    const selected = new Set(matches);
+    function finish() {
+      for (const p of store.projects) {
+        const current = p.chats[p.current];
+        if (deleting) {
+          if (p.archived) p.archived = p.archived.filter(c => !selected.has(c));
+        } else {
+          const moved = p.chats.filter(c => selected.has(c));
+          if (moved.length) p.archived = moved.concat(p.archived || []);
+        }
+        p.chats = p.chats.filter(c => !selected.has(c));
+        p.current = p.chats.indexOf(current);
+      }
+      modal.close();
+      if (selected.has(chat)) return select(project);
+      syncSidebar();
+    }
+    if (!deleting) return finish();
+    const n = selected.size;
+    const age = days.valueAsNumber;
+    confirmDelete(matches, 'Delete',
+      `Permanently delete ${n} ${n === 1 ? 'chat' : 'chats'} older than ${age} ${age === 1 ? 'day' : 'days'} across all projects, including archived chats?`,
+      () => cleanup(age), finish);
+  }
+}
+
 let appRequest;
 function removeItem(p, c) {
   const archived = c && p.archived?.includes(c);
   const chats = c ? [c] : [...p.chats, ...(p.archived || [])];
   if (chats.some(item => turns.has(item))) return notice('Stop running chats before deleting.');
   const action = c ? 'Delete chat' : 'Delete project';
+  const message = c ? `Permanently delete “${c.title}” and its history?`
+    : `Permanently delete “${p.name}” and all its chats, including archived chats? Project files and settings will stay on disk.`;
+  confirmDelete(chats, action, message, () => archived ? archivedChats() : modal.close(), () => {
+    if (c) {
+      const list = archived ? p.archived : p.chats;
+      list.splice(list.indexOf(c), 1);
+    } else store.projects.splice(store.projects.indexOf(p), 1);
+    if (archived) archivedChats();
+    else modal.close();
+    if (c === chat) return select(p);
+    if (!c && p === project) return select(store.projects.find(item => item.home));
+    syncSidebar();
+  });
+}
+function confirmDelete(chats, action, message, back, finish) {
   openPanel(action + '?');
-  panel.append(el('p', c ? `Permanently delete “${c.title}” and its history?`
-    : `Permanently delete “${p.name}” and all its chats, including archived chats? Project files and settings will stay on disk.`));
+  panel.append(el('p', message));
   const row = el('div', '', 'row');
-  const cancel = button('Cancel', () => archived ? archivedChats() : modal.close());
+  const cancel = button('Cancel', back);
   const remove = button(action, async () => {
     cancel.disabled = remove.disabled = $('close').disabled = true;
     modal.oncancel = e => e.preventDefault();
@@ -430,15 +521,7 @@ function removeItem(p, c) {
       cancel.disabled = remove.disabled = $('close').disabled = false;
       modal.oncancel = null;
     }
-    if (c) {
-      const list = archived ? p.archived : p.chats;
-      list.splice(list.indexOf(c), 1);
-    } else store.projects.splice(store.projects.indexOf(p), 1);
-    if (archived) archivedChats();
-    else modal.close();
-    if (c === chat) return select(p);
-    if (!c && p === project) return select(store.projects.find(item => item.home));
-    syncSidebar();
+    finish();
   }, 'danger', 'trash');
   row.append(cancel, remove);
   panel.append(row);
@@ -546,8 +629,8 @@ async function viewImage(selected) {
         return;
       }
       if (m.role === 'assistant' && /[!\[\/]/.test(m.text))
-        markdown(document.createDocumentFragment(), m.text, m.cwd || project.cwd, images);
-      for (const file of m.files || []) preview(file, null, null, images);
+        markdown(document.createDocumentFragment(), m.text, m.cwd || project.cwd, images, located.get(chat));
+      for (const file of m.files || []) attachment(file, null, images, located.get(chat));
     });
     if (!selected.isConnected) return;
     index = images.indexOf(selected);
@@ -641,7 +724,10 @@ document.querySelector('main').addEventListener('click', e => {
   const image = e.target.closest('.preview')?.querySelector('img');
   const link = e.target.closest('.assistant a');
   if (link) e.preventDefault();
-  if (image) viewImage(image);
+  const item = e.target.closest('.asset');
+  if (item?.asset.missing) locate(item);
+  else if (image) viewImage(image);
+  else if (item) openAsset(item);
   else if (link) invoke('open_link', { url: link.href });
 });
 // Pipe can inherit a terminal on stderr. Clean saved output as well as new replies.
@@ -886,7 +972,7 @@ async function branchChat(m, index) {
   if (turns.has(chat) || branching) return;
   const p = project, source = chat;
   branching = true;
-  const branch = { history: crypto.randomUUID() };
+  const branch = { history: crypto.randomUUID(), lastInteraction: Date.now() };
   try {
     const text = promptText(m);
     let occurrence = 0;
@@ -1017,12 +1103,24 @@ function paintMessages(only) {
     if (node.source === m.text) continue;
     node.source = m.text;
     node.replaceChildren();
-    if (m.role === 'assistant') markdown(node, m.text, m.cwd || project.cwd);
+    if (m.role === 'assistant') markdown(node, m.text, m.cwd || project.cwd, null, located.get(chat));
     else node.textContent = m.role === 'user' ? m.text : plainOutput(m.text);
     if (m.files?.length) {
       const media = el('div', '', 'media');
-      for (const file of m.files) media.append(preview(file) || el('small', file));
+      for (const file of m.files) media.append(attachment(file, null, null, located.get(chat)));
       node.append(media);
+    }
+    const row = node.nextElementSibling;
+    const assets = collectAssets(node);
+    row.querySelector('.download')?.remove();
+    if (assets.length) {
+      const b = button('', () => {
+        if (assets.length === 1 && assets[0].missing) locate(node.querySelector('.asset'));
+        else saveAssets(assets);
+      }, 'download', 'download');
+      b.title = saveLabel(assets);
+      b.setAttribute('aria-label', b.title);
+      row.firstChild.after(b);
     }
   }
 }
@@ -1051,28 +1149,141 @@ function render(streaming = false) {
   $('send').disabled = !ready || (busy && !turn.session);
   if (follow) thread.scrollTop = thread.scrollHeight;
 }
+// A located replacement is scoped to the open chat, never the saved CLI prompt.
+const located = new WeakMap();
+const pendingFiles = new Set();
+let checkTimer;
+function collectAssets(scope) {
+  const items = new Map();
+  for (const item of scope.querySelectorAll('.asset')) {
+    const asset = item.asset;
+    items.set(asset.source, asset);
+    if (!asset.remote && !asset.embedded) pendingFiles.add(item);
+  }
+  if (pendingFiles.size && !checkTimer) checkTimer = setTimeout(checkFiles, 180);
+  return [...items.values()];
+}
+async function checkFiles() {
+  checkTimer = null;
+  const items = [...pendingFiles].filter(item => item.isConnected);
+  pendingFiles.clear();
+  const paths = [...new Set(items.map(item => item.asset.source))];
+  if (!paths.length) return;
+  const missing = new Set(await invoke('missing_files', { paths }));
+  for (const item of items) {
+    item.asset.missing = missing.has(item.asset.source);
+    item.classList.toggle('missing', item.asset.missing);
+  }
+}
+window.addEventListener('focus', () => {
+  collectAssets($('files'));
+  collectAssets(box);
+});
+async function locate(item, directory = false) {
+  const { original, source } = item.asset;
+  const draft = item.closest('#files');
+  const current = chat;
+  const path = await dialog.open({ directory, title: `Locate ${source.split('/').pop()}` });
+  if (!path || current !== chat) return;
+  if (draft) {
+    files = files.map(f => f === original ? path : f);
+    attachments();
+  } else {
+    if (!located.has(chat)) located.set(chat, new Map());
+    located.get(chat).set(original, path);
+    for (const node of visible.values()) {
+      if ([...node.querySelectorAll('.asset')].some(b => b.asset.original === original))
+        node.firstChild.source = null;
+    }
+    paintMessages();
+  }
+}
+function openAsset(item, reveal = false) {
+  const { source, remote, embedded } = item.asset;
+  if (remote) return invoke('open_link', { url: source });
+  if (embedded) {
+    const img = item.querySelector('img');
+    return img ? viewImage(img) : saveAssets([item.asset]);
+  }
+  return invoke('open_file', { source, reveal });
+}
+function saveLabel(assets) {
+  return assets.length > 1 ? 'Save all…' : assets[0].remote ? 'Download…' : 'Save a copy…';
+}
+async function saveAssets(assets) {
+  const result = await invoke('save_files', { sources: assets.map(a => a.source) });
+  if (result) notice(result);
+}
+document.addEventListener('contextmenu', e => {
+  const item = e.target.closest('.asset');
+  if (!item) return;
+  const asset = item.asset;
+  const scope = item.closest('#files, .message');
+  const all = collectAssets(scope);
+  menu.replaceChildren();
+  if (asset.missing) {
+    menu.append(button('Locate file…', () => locate(item), '', 'clip'),
+      button('Locate folder…', () => locate(item, true), '', 'folder'));
+  } else {
+    if (!asset.embedded || item.querySelector('img'))
+      menu.append(button('Open', () => openAsset(item), '', 'right'));
+    if (!asset.remote && !asset.embedded)
+      menu.append(button('Show in folder', () => openAsset(item, true), '', 'folder'));
+    menu.append(button(saveLabel([asset]), () => saveAssets([asset]), '', 'download'));
+  }
+  if (all.length > 1) menu.append(button('Save all…', () => saveAssets(all), '', 'download'));
+  if (!asset.embedded) menu.append(button(asset.remote ? 'Copy URL' : 'Copy path',
+    () => invoke('copy_text', { text: asset.source }), '', 'copy'));
+  if (scope.id === 'files') menu.append(button('Remove', () => removeFile(asset.original), 'danger', 'x'));
+  showMenu(e);
+});
+
+let dragStart, dragged, preparing;
+document.addEventListener('pointerdown', e => {
+  const item = e.target.closest('.asset');
+  dragged = preparing = false;
+  dragStart = e.button === 0 && item && !item.asset.missing ? { item, x: e.clientX, y: e.clientY } : null;
+});
+document.addEventListener('pointerup', () => { preparing = dragStart = null; });
+document.addEventListener('pointercancel', () => { preparing = dragStart = null; });
+document.addEventListener('pointermove', async e => {
+  if (!dragStart || !(e.buttons & 1)) return;
+  const { item, x, y } = dragStart;
+  if (Math.hypot(e.clientX - x, e.clientY - y) < 7) return;
+  dragStart = null;
+  dragged = true;
+  let { source, remote, embedded } = item.asset;
+  if (remote || embedded) {
+    const request = preparing = invoke('prepare_drag', { source });
+    source = await request;
+    if (preparing !== request || !item.isConnected) return notice('Ready to drag');
+  }
+  await invoke('drag_file', { source });
+});
+document.addEventListener('click', e => {
+  if (dragged && e.detail && e.target.closest('.asset')) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+function removeFile(path) {
+  files = files.filter(f => f !== path);
+  attachments();
+}
 function attachments(paths = []) {
   files = [...new Set([...files, ...paths])];
-  $('files').replaceChildren();
+  const draft = $('files');
+  draft.replaceChildren();
   for (const f of files) {
-    const image = preview(f);
-    const b = button(
-      image ? '' : f.split('/').pop(),
-      () => {
-        files = files.filter((x) => x !== f);
-        attachments();
-      },
-      '',
-      'x',
-    );
+    const item = attachment(f);
+    const tile = el('div', '', item.matches('.preview') ? 'tile' : 'file-tile');
+    const b = button('', () => removeFile(f), 'remove', 'x');
     b.title = `Remove ${f}`;
-    if (image) {
-      const tile = el('div', '', 'tile');
-      b.className = 'remove';
-      tile.append(image, b);
-      $('files').append(tile);
-    } else $('files').append(b);
+    b.setAttribute('aria-label', b.title);
+    tile.append(item, b);
+    draft.append(tile);
   }
+  collectAssets(draft);
 }
 $('attach').onclick = async () => attachments((await dialog.open({ multiple: true })) || []);
 webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -1243,7 +1454,8 @@ async function send() {
   }
   follow = true;
   const owner = chat, messages = owner.messages;
-  messages.push({ role: 'user', text, files, at: Date.now() });
+  owner.lastInteraction = Date.now();
+  messages.push({ role: 'user', text, files, at: owner.lastInteraction });
   const prompt = promptText(messages.at(-1));
   input.value = '';
   input.style.height = '';
@@ -1321,6 +1533,7 @@ async function send() {
     messages.push({ role: 'error', text: String(e), at: Date.now() });
   } finally {
     progress.stop();
+    owner.lastInteraction = Date.now();
     await persist(owner).catch(notice);
     turns.delete(owner);
     if (owner !== chat) releaseHistory(owner);

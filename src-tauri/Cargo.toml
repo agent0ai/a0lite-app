@@ -1,10 +1,11 @@
 [package]
 name = "a0lite-app"
-version = "2.0.0"
+version = "3.0.0"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = "2"
+cc = "1"
 
 [dependencies]
 tauri = "2"
@@ -16,6 +17,10 @@ sha2 = "0.11"
 semver = "1"
 infer = "0.22"
 percent-encoding = "2"
+base64 = "0.23"
+tempfile = "3"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+reqwest = { version = "0.13", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"

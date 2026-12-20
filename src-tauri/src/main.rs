@@ -1,4 +1,5 @@
 mod content;
+mod files;
 #[cfg(target_os = "linux")]
 use gtk::gio::prelude::FileExt;
 use serde_json::{json, Value};
@@ -516,6 +517,7 @@ fn main() {
     let mut context = tauri::generate_context!();
     let content = content::load(&mut context);
     tauri::Builder::default()
+        .manage(files::DragCache::default())
         .manage(content)
         .setup(|app| {
             content::watch(app.handle());
@@ -544,6 +546,11 @@ fn main() {
             stop,
             paste,
             copy_text,
+            files::missing_files,
+            files::open_file,
+            files::save_files,
+            files::prepare_drag,
+            files::drag_file,
             update,
             runtime_update,
             login,
@@ -551,6 +558,11 @@ fn main() {
             open_login,
             open_link
         ])
-        .run(context)
-        .expect("A0 Lite desktop");
+        .build(context)
+        .expect("A0 Lite desktop")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<files::DragCache>().clear();
+            }
+        });
 }
