@@ -11,6 +11,7 @@ Publish A0 Lite Desktop from version tags to GitHub Releases only and manage inc
 ## Local Contracts
 
 - Follow DEVELOPMENT.md for Shell.Features.Patch, first draft review and signing inputs. Without the updater secret, leave native artifacts for offline signing. Never publish without all four platform signatures and signed, notarized Mac apps.
+- Bundle matching GStreamer plugins with AppImages. Manual `linux_tag` dispatch builds just the Linux artifacts from a native tag with the current packaging workflow; it never publishes.
 - Preserve versionless asset names and README order. Reuse unchanged shells, including their detached signatures, for content releases. Do not bind a reused signature to one content version.
 
 ## Work Guidance
