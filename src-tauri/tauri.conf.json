@@ -1,0 +1,31 @@
+{
+  "productName": "A0 Lite",
+  "identifier": "ai.agent-zero.a0lite",
+  "build": { "frontendDist": "../ui" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [{ "title": "A0 Lite", "width": 1180, "height": 780, "minWidth": 760, "minHeight": 520 }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: preview: https: http:; style-src 'self' 'unsafe-inline'",
+      "capabilities": [
+        {
+          "identifier": "main",
+          "windows": ["main"],
+          "permissions": ["core:default", "dialog:allow-open", "dialog:allow-confirm"]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["appimage"],
+    "createUpdaterArtifacts": true,
+    "icon": ["icons/icon.png"]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/agent0ai/a0lite-app/releases/latest/download/latest.json"],
+      "pubkey": ""
+    }
+  }
+}

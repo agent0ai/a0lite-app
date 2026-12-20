@@ -1,0 +1,7 @@
+{
+  "name": "a0lite/app",
+  "title": "A0 Lite Desktop",
+  "description": "Native app context and project settings",
+  "version": "0.1.0",
+  "a0lite": ">=0.16.1"
+}

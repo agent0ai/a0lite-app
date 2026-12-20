@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>A0 Lite</title>
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <aside>
+      <div class="brand">
+        <svg viewBox="223 0 1457 190" width="100%" role="img" aria-label="Agent Zero Lite">
+          <use href="brand.svg#logo" />
+        </svg>
+      </div>
+      <div id="tree">
+        <div id="projects"></div>
+        <button id="addProject" data-i="plus">New project</button>
+      </div>
+      <div class="row footer">
+        <button id="settings" data-i="settings" title="Settings" aria-label="Settings"></button>
+        <button id="archive" data-i="archive" title="Archived chats" aria-label="Archived chats"></button>
+        <button id="theme" title="Switch theme" aria-label="Switch theme"></button>
+      </div>
+    </aside>
+    <main>
+      <header class="row">
+        <button id="folder" data-i="folder"></button><span id="title"></span
+        ><button id="context" data-i="layers">Context</button>
+      </header>
+      <section id="thread">
+        <div id="messages"></div>
+        <div id="progress" hidden>
+          <span class="pulse" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="phase" role="status"></span><time id="elapsed"></time>
+        </div>
+      </section>
+      <div id="welcome">
+        <svg viewBox="240 90 370 320" width="44" aria-hidden="true"><use href="brand.svg#symbol" /></svg>
+        <h1>What are we working on?</h1>
+      </div>
+      <div id="bottom">
+        <div id="composer">
+          <div id="commands" role="listbox" aria-label="Slash commands" hidden></div>
+          <div id="files"></div>
+          <textarea id="prompt" aria-controls="commands" aria-autocomplete="list" rows="2" placeholder="Message A0 Lite…&#10;/ for commands"></textarea>
+          <div class="row">
+            <button id="attach" data-i="clip" title="Attach files"></button
+            ><button id="model" data-i="model"></button><button id="send" title="Send"></button>
+          </div>
+        </div>
+      </div>
+    </main>
+    <dialog id="modal">
+      <div class="row">
+        <h2 id="heading"></h2>
+        <button data-i="x" id="close" aria-label="Close"></button>
+      </div>
+      <div id="panel"></div>
+    </dialog>
+    <div id="toast" hidden></div>
+  </body>
+</html>

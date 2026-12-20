@@ -1,0 +1,42 @@
+## Purpose
+
+Minimal desktop chat, projects and configuration. Dark by default, one-click light mode.
+
+## Ownership
+
+`index.html`, `brand.svg`, `style.css`, `app.js`, `markdown.js` and vendored Marked (`marked.esm.js`, `marked.LICENSE.md`); native bridge via `window.__TAURI__`.
+
+## Local Contracts
+
+- Each project heading is one full-width button with a single hover highlight, including its folder, name and right-aligned compose icon. Clicking anywhere on it opens a blank chat; Ctrl+N targets the current project. Add a chat to the list only on its first request.
+- Keep + New project last in the scrollable tree, outside drag targets. Everywhere in the sidebar, right-click offers New project, Settings, Archived chats and theme after any item-specific actions.
+- Allow navigation and concurrent work across chats. Bind events, timers and Stop to the originating chat and launch CWD; retain drafts in memory for existing chats. Never archive, move or delete a running chat, delete its project, or change the runtime during work.
+- Align status on the right, separate from the selection rail. Use three small animated bars for running, a single blue dot for unseen replies and a quiet coral exclamation for unseen errors. No badges or bold unread titles. Persist unread states until the latest message is visible in the focused chat, not transient running state.
+- Drag project rows to reorder groups and chats to reorder or move across projects. Keep session IDs and active selection; subsequent turns use the destination folder. Use pointer events so native attachment drops remain independent.
+- Store one named project color from 24 paired variants. Apply the theme variant to folder icons and the active chat rail. Use instant hovers, no browser context menus, and hide sidebar scrollbars under menus.
+- Right-click targets the clicked project or chat without switching chats. Offer Open, Rename, Archive and Delete for chats. Archive moves the intact chat into its project’s archived list. The icon-only footer opens Settings, Archived chats (restore or delete by project) and theme switching. General, Model and Context share one dialog; chat shortcuts open its tabs. Protect Home. Confirm permanent deletion. Delete private CLI sessions and tool transcripts before dropping chat records. Project deletion includes archived chats but never project files or settings.
+- Settings owns global Model, Context and Runtime. For Codex show ChatGPT device login, not a key field. Cancel pending authorization on close.
+- One update control checks both components and applies available updates, runtime before desktop restart. Keep Reinstall and Reset separate under Recovery. Avoid explanatory filler and redundant labels; retain consequential confirmations.
+- WebKit local storage holds project names, CWDs, ordered chats with session IDs and display history, and theme. Never save credentials here.
+- Put `/ for commands` on the second line of the empty composer placeholder. Show live slash completions from the active command registry, including aliases and fixed first arguments. Tab/click completes; arrows select, Enter runs a selected command, Escape dismisses. Strip ANSI sequences from command, error and tool display including saved history.
+- Limit page selection and Ctrl/Cmd+A to user and assistant message contents. Exclude timestamps, controls, tool activity and the composer. Preserve normal selection inside drafts, form fields and dialog transcripts.
+- Below messages use small copy and branch icons and locale-aware time (date for older days, full timestamp on hover). Store `at` as epoch milliseconds; omit missing legacy times. Copy source Markdown. Branch from user/assistant messages through the chosen message into a separate session, retaining the draft.
+- Show one transient CLI phase line below the latest content with the same animated bars as the sidebar (no spinner), elapsed turn time and reduced-motion support. Text deltas mean Writing. Never persist progress in chat history.
+- Render assistant Markdown with the bundled Marked lexer (same v15.0.12 as Agent Zero). Build known DOM nodes only, never insert model HTML. Open HTTP(S) links externally. Keep tables and code horizontally scrollable.
+- Preview Markdown images, standalone image paths and both draft and sent image attachments. Resolve relative paths against the original turn CWD. Click to browse, zoom, fit and pan; keep removal separate. Preserve source Markdown and attachment paths, not preview bytes.
+- Show compact expandable activity with syntax-colored one-line commands, status and duration. Keep legacy strings readable. Open full input/output on click; store transcripts separately in IndexedDB by step ID and remove them when no chat or archived branch still references them. Preserve path attachments; only clipboard images need a copy.
+- Context edits only personal global or project AGENTS.md. Keep Skills, Plugins and Extensions read-only and collapsed by default, with counts and expandable names or titles and descriptions. No skill creation or editing. Show active imports and request explicit trust before enabling project code.
+
+## Work Guidance
+
+Use only the horizontal Agent Zero Lite wordmark in the sidebar, without the separate symbol. Use `ui/brand.svg` (rearranged official paths from `a0lite/.github/assets/banner.svg`), a deep navy sidebar, neutral slate surfaces, high-contrast text and restrained Lite blue accents. Use subtle hover states, a thin active chat rail and underlined tabs instead of large filled highlights. Keep sidebar gutters narrow and new chats free of example prompts. Avoid blue-on-blue, black and green themes; reserve mint for syntax and successful steps.
+
+Keep it static. No frontend dependency or build required.
+
+## Verification
+
+Run root checks plus `node --check ui/markdown.js`. Inspect both themes in WebKit. Check tables, nested lists, literal HTML, pasted files, broken images, gallery navigation and zoom after restart.
+
+## Child DOX Index
+
+None.
