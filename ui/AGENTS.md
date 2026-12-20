@@ -27,7 +27,7 @@ Minimal desktop chat, projects and configuration. Dark by default, one-click lig
 - Show one transient CLI phase line below the latest content with the same animated bars as the sidebar (no spinner), elapsed turn time and reduced-motion support. Text deltas mean Writing. Show Compacting during automatic and manual compaction. Never persist progress in chat history.
 - Render assistant Markdown with the bundled Marked lexer (same v15.0.12 as Agent Zero). Build known DOM nodes only, never insert model HTML. Open HTTP(S) links externally. Keep tables and code horizontally scrollable.
 - Attachments and reply assets reference originals. Recognize local Markdown links, path-only text blocks and absolute paths, images and clear download URLs, not ordinary links or code. Right-click for applicable open, reveal, save, copy and draft removal actions; support dragging out. Deduplicate saves within the draft or one message only. Locate missing sources without rewriting sent text or branch prompts.
-- Preview Markdown images, standalone image paths and both draft and sent image attachments. Resolve relative paths against the original turn CWD. Click to browse, zoom, fit and pan; keep removal separate. Preserve source Markdown and attachment paths, not preview bytes.
+- Use one gallery for Markdown, standalone paths and draft or sent attachments. Match Tuxee image, audio, video and PDF types. Use the same context menu inside and outside the viewer, scoped to the current file and original message or draft. Preserve zoom, fit, pan, source paths and original CWD. Stop playback and release media on navigation and close. Never persist preview bytes.
 - Show only the command or action count in activity headings, without failure counts. Create rows only while open, in batches of 100, with syntax-colored one-line commands, status and duration. Keep legacy strings readable. Open full input/output on click; store transcripts separately in IndexedDB by step ID and remove them when no chat or archived branch still references them. Preserve path attachments; only clipboard images need a copy.
 - When saving a new or changed project directory, prompt separately for each undecided folder with detected project content. Show the inventory and code warning, offer trust or continue without trust. Preserve the open Folder trust list, scroll position and unsaved instructions when changing trust in Context.
 - Context edits only personal global or project AGENTS.md. Keep Skills, Plugins and Extensions read-only and collapsed by default, with counts and expandable names or titles and descriptions. No skill creation or editing. Show active imports and request explicit trust before enabling project code.
@@ -40,7 +40,7 @@ Keep it static. No frontend dependency or build required.
 
 ## Verification
 
-Run root checks plus `node --check ui/markdown.js`. Inspect both themes in WebKit. Check tables, nested lists, literal HTML, pasted files, broken images, file menus, single and batch saves, inbound/outbound drag, gallery navigation and zoom after restart.
+Run root checks plus `node --check ui/markdown.js`. Inspect both themes in WebKit. Check tables, nested lists, literal HTML, pasted files, broken images, file menus, single and batch saves, inbound/outbound drag, mixed-media navigation, viewer menus, playback, PDF pages and zoom after restart.
 
 ## Child DOX Index
 

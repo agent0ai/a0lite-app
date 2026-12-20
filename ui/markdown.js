@@ -2,7 +2,10 @@ import { marked } from './marked.esm.js';
 
 // Use the same GFM parser as Agent Zero, but build only known DOM nodes. Model
 // HTML, attributes and links must never become executable in the Tauri webview.
-const imagePath = /\.(?:png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+const imagePath = /\.(?:a?png|jpe?g|jfif|gif|webp|avif|bmp|ico|svg)$/i;
+const videoPath = /\.(?:mp4|m4v|webm|mkv|ogv|mov)$/i;
+const audioPath = /\.(?:mp3|wav|ogg|oga|opus|m4a|aac|weba|flac)$/i;
+const pdfPath = /\.pdf$/i;
 const web = /^https?:\/\//i;
 const dataImage = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp);base64,/i;
 const tags = { strong: 'strong', em: 'em', del: 'del', blockquote: 'blockquote', br: 'br', hr: 'hr' };
@@ -14,7 +17,7 @@ function add(parent, tag, text) {
   return node;
 }
 
-const downloadPath = /\.(?:pdf|zip|tar|gz|bz2|xz|7z|rar|dmg|appimage|docx?|xlsx?|pptx?|od[stp]|rtf|epub|txt|md|csv|tsv|json|jsonl|xml|ya?ml|mp[34]|mov|m4[av]|webm|wav|ogg|flac|avi|mkv|psd|tiff?|heic|stl|glb|ics)$/i;
+const downloadPath = /\.(?:zip|tar|gz|bz2|xz|7z|rar|dmg|appimage|docx?|xlsx?|pptx?|od[stp]|rtf|epub|txt|md|csv|tsv|json|jsonl|xml|ya?ml|avi|psd|tiff?|heic|stl|glb|ics)$/i;
 
 function decode(path) {
   try { return decodeURIComponent(path); } catch { return path; }
@@ -34,23 +37,28 @@ function resolve(path, cwd) {
   return path.replace(/\/(?:\.\/|\/)+/g, '/').replace(/(.)\/$/, '$1');
 }
 
+export function previewUrl({ source, remote, embedded }) {
+  return remote || embedded ? source : 'preview://localhost' + source.split('/').map(encodeURIComponent).join('/');
+}
+
 // Keep references on rendered controls only. Gallery collection never loads files.
-export function attachment(original, label, images, replacements, image = false) {
+export function attachment(original, label, assets, replacements, image = false) {
   const source = replacements?.get(original) || original;
   const remote = web.test(source), embedded = dataImage.test(source);
   const path = remote ? new URL(source).pathname : source;
   const name = embedded ? 'Image' : path.split('/').filter(Boolean).pop() || '/';
   const filename = remote ? decode(name) : name;
   const alt = label || filename;
-  image ||= embedded || imagePath.test(path);
-  const src = image && (remote || embedded ? source :
-    'preview://localhost' + source.split('/').map(encodeURIComponent).join('/'));
-  if (images) {
-    if (src) images.push({ src, alt });
+  const kind = videoPath.test(path) ? 'video' : audioPath.test(path) ? 'audio' : pdfPath.test(path) ? 'pdf' :
+    image || embedded || imagePath.test(path) ? 'image' : null;
+  const asset = { original, source, remote, embedded, kind, alt };
+  if (assets) {
+    assets.push(asset);
     return document.createDocumentFragment();
   }
   const button = document.createElement('button');
-  button.asset = { original, source, remote, embedded };
+  button.asset = asset;
+  const src = kind === 'image' && previewUrl(asset);
   button.className = src ? 'asset preview' : 'asset chip';
   button.title = embedded ? alt : source;
   if (!src) {
@@ -87,9 +95,9 @@ function standalone(path) {
   return /(?:\.[\w+-]{1,16}|\/)$/.test(path) || /^\/(?:[^/\s]+\/)+[\w.-]+$/.test(path);
 }
 
-export function markdown(node, text, cwd, images, replacements) {
+export function markdown(node, text, cwd, assets, replacements) {
   function file(path, label, image) {
-    return attachment(path, label, images, replacements, image);
+    return attachment(path, label, assets, replacements, image);
   }
   function renderPaths(parent, text) {
     const paths = text.trim().split('\n');
@@ -152,7 +160,7 @@ export function markdown(node, text, cwd, images, replacements) {
           const path = resolve(t.href, cwd);
           if (!path) render(parent, t.tokens);
           else if (web.test(path) && (t.tokens.some(child => child.type === 'image') ||
-              ![imagePath, downloadPath].some(pattern => pattern.test(new URL(path).pathname)))) {
+              ![imagePath, videoPath, audioPath, pdfPath, downloadPath].some(pattern => pattern.test(new URL(path).pathname)))) {
             const a = add(parent, 'a');
             a.href = path;
             a.title = path;

@@ -1,4 +1,4 @@
-import { markdown, attachment } from './markdown.js';
+import { markdown, attachment, previewUrl } from './markdown.js';
 const {
   core: { invoke, Channel },
   dialog,
@@ -352,18 +352,25 @@ function sidebarMenu(e, p, c) {
   showMenu(e);
 }
 function showMenu(e) {
-  document.body.append(menu);
+  (modal.open ? modal : document.body).append(menu);
   menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth - 8) + 'px';
   menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight - 8) + 'px';
   if (e.button === 2) menu.focus();
   else menu.firstChild.focus();
 }
-menu.onclick = () => menu.remove();
+function dismissMenu() {
+  menu.remove();
+  if (modal.open) modal.focus();
+}
+menu.onclick = dismissMenu;
 document.addEventListener('pointerdown', (e) => {
   if (!menu.contains(e.target)) menu.remove();
 });
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') menu.remove();
+  if (e.key === 'Escape' && menu.isConnected) {
+    e.preventDefault();
+    dismissMenu();
+  }
 });
 menu.onfocusout = (e) => {
   if (!menu.contains(e.relatedTarget)) menu.remove();
@@ -615,34 +622,57 @@ function editProject(p) {
     if (p === project) await refresh();
   };
 }
-// Browse the images already displayed in this conversation or pending draft.
-async function viewImage(selected) {
-  const scope = selected.closest('#files, #messages');
-  let images = [...scope.querySelectorAll('.preview img')];
-  let index = images.indexOf(selected), scale, x, y, drag;
-  if (scope === box && lengthOf(chat) > visible.size) {
-    images = [];
-    await visitMessages(chat, (m, i) => {
-      const node = visible.get(i);
-      if (node) {
-        images.push(...node.querySelectorAll('.preview img'));
-        return;
-      }
-      if (m.role === 'assistant' && /[!\[\/]/.test(m.text))
-        markdown(document.createDocumentFragment(), m.text, m.cwd || project.cwd, images, located.get(chat));
-      for (const file of m.files || []) attachment(file, null, images, located.get(chat));
-    });
-    if (!selected.isConnected) return;
-    index = images.indexOf(selected);
+// WebKit's media backend rejects custom schemes. Assemble only the selected
+// local clip, in bounded requests, and release its Blob when navigating away.
+async function localMedia(url, signal) {
+  const parts = [];
+  let offset = 0, total, type;
+  do {
+    const response = await fetch(url, { signal, headers: { Range: `bytes=${offset}-` } });
+    const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('Content-Range'));
+    if (!range || +range[1] !== offset || (total && total !== +range[3])) throw Error('Invalid range');
+    total = +range[3];
+    if (total > 256 * 1024 * 1024) throw Error('Media too large');
+    type = response.headers.get('Content-Type');
+    const part = await response.blob();
+    offset += part.size;
+    if (!part.size || offset !== +range[2] + 1) throw Error('Incomplete media');
+    parts.push(part);
+  } while (offset < total);
+  return new Blob(parts, { type });
+}
+
+// Keep each gallery entry tied to its source message, even outside the mounted window.
+async function viewMedia(selected) {
+  const draft = !!selected.closest('#files');
+  const entries = [];
+  function group(assets) {
+    for (const asset of assets) if (asset.kind) entries.push({ asset, assets, draft });
   }
-  openPanel('Image');
+  function mounted(scope) {
+    group([...scope.querySelectorAll('.asset')].map(item => item.asset));
+  }
+  if (draft) mounted($('files'));
+  else if (lengthOf(chat) <= visible.size) box.querySelectorAll('.message').forEach(mounted);
+  else {
+    const owner = chat, cwd = project.cwd;
+    await visitMessages(owner, (m, i) => {
+      if (chat !== owner) return;
+      if (visible.has(i)) return mounted(visible.get(i));
+      const assets = [];
+      if (m.role === 'assistant' && /[!\[\/]/.test(m.text))
+        markdown(document.createDocumentFragment(), m.text, m.cwd || cwd, assets, located.get(owner));
+      for (const file of m.files || []) attachment(file, null, assets, located.get(owner));
+      group(assets);
+    });
+  }
+  let index = entries.findIndex(entry => entry.asset === selected.asset);
+  if (index < 0 || !selected.isConnected) return;
+  openPanel('Preview');
   const stage = el('div', '', 'viewer');
-  const image = el('img');
-  image.draggable = false;
-  image.referrerPolicy = 'no-referrer';
-  stage.append(image);
   const controls = el('div', '', 'viewer-controls');
   const count = el('small'), size = el('small');
+  let scale, x, y, drag, image, player, mediaUrl, loadingMedia, generation = 0;
   function control(label, glyph, click) {
     const b = button('', click, '', glyph);
     b.title = label;
@@ -650,15 +680,17 @@ async function viewImage(selected) {
     controls.append(b);
     return b;
   }
-  if (images.length > 1) {
-    control('Previous image', 'left', () => show(-1));
+  if (entries.length > 1) {
+    control('Previous file', 'left', () => show(-1));
     controls.append(count);
-    control('Next image', 'right', () => show(1));
+    control('Next file', 'right', () => show(1));
   }
+  const prev = control('Previous page', 'left', () => show(0, pageNumber - 1));
   controls.append(size);
-  control('Zoom out', 'minus', () => zoom(0.8));
-  control('Fit image', 'fit', reset);
-  control('Zoom in', 'plus', () => zoom(1.25));
+  const next = control('Next page', 'right', () => show(0, pageNumber + 1));
+  const zooms = [control('Zoom out', 'minus', () => zoom(0.8)),
+    control('Fit', 'fit', reset), control('Zoom in', 'plus', () => zoom(1.25))];
+  let pageNumber;
   panel.append(stage, controls);
   function paint() {
     const clamp = (v, limit) => Math.sign(v) * Math.min(Math.abs(v), Math.max(0, limit / 2));
@@ -679,24 +711,98 @@ async function viewImage(selected) {
     scale = next;
     paint();
   }
-  function show(step) {
-    index = (index + step + images.length) % images.length;
-    const item = images[index];
-    $('heading').textContent = image.alt = item.alt;
-    count.textContent = `${index + 1} / ${images.length}`;
+  function stopPlayer() {
+    if (!player) return;
+    loadingMedia?.abort();
+    loadingMedia = null;
+    if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+    mediaUrl = null;
+    player.onerror = null;
+    player.pause();
+    player.removeAttribute('src');
+    player.load();
+    player = null;
+  }
+  async function show(step, page = 1) {
+    const id = ++generation;
+    menu.remove();
+    stopPlayer();
+    drag = image = null;
+    stage.classList.remove('zoomed');
+    index = (index + step + entries.length) % entries.length;
+    stage.entry = entries[index];
+    const { asset } = stage.entry;
+    const { kind, alt } = asset;
+    const pdf = kind === 'pdf';
+    $('heading').textContent = alt;
+    count.textContent = `${index + 1} / ${entries.length}`;
     size.textContent = '';
-    image.onload = () => size.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
-    image.onerror = () => size.textContent = 'Image unavailable';
-    image.src = item.src;
+    prev.hidden = next.hidden = !pdf;
+    prev.disabled = next.disabled = true;
+    pageNumber = page;
+    for (const b of zooms) b.hidden = !pdf && kind !== 'image';
+    const unavailable = async () => {
+      if (id !== generation) return;
+      if (!asset.remote && !asset.embedded) {
+        const paths = [asset.source];
+        asset.missing = (await invoke('missing_files', { paths })).length > 0;
+        if (id !== generation) return;
+      }
+      size.textContent = 'Preview unavailable';
+      stage.replaceChildren(asset.missing ? button('Locate file…', () => locate(asset, draft)) :
+        button('Open', () => openAsset(asset)));
+    };
+    if (kind === 'video' || kind === 'audio') {
+      player = el(kind);
+      player.controls = true;
+      player.playsInline = true;
+      player.onerror = unavailable;
+      stage.replaceChildren(player);
+      if (asset.remote) player.src = asset.source;
+      else {
+        loadingMedia = new AbortController();
+        try {
+          const blob = await localMedia(previewUrl(asset), loadingMedia.signal);
+          if (id !== generation) return;
+          mediaUrl = URL.createObjectURL(blob);
+          player.src = mediaUrl;
+        } catch { unavailable(); }
+      }
+      return;
+    }
+    image = el('img');
+    image.draggable = false;
+    image.referrerPolicy = 'no-referrer';
+    image.alt = alt;
+    stage.replaceChildren(image);
     reset();
+    image.onerror = unavailable;
+    if (!pdf) {
+      image.onload = () => {
+        if (id === generation) size.textContent = `${image.naturalWidth} × ${image.naturalHeight}`;
+      };
+      image.src = previewUrl(asset);
+      return;
+    }
+    try {
+      const source = asset.remote ? await invoke('prepare_drag', { source: asset.source }) : asset.source;
+      if (id !== generation) return;
+      const [pages, src] = await invoke('pdf_page', { source, page });
+      if (id !== generation) return;
+      size.textContent = `Page ${page} / ${pages}`;
+      prev.disabled = page === 1;
+      next.disabled = page === pages;
+      image.src = src;
+    } catch { unavailable(); }
   }
   stage.onwheel = e => {
+    if (!image) return;
     e.preventDefault();
     zoom(e.deltaY < 0 ? 1.15 : 1 / 1.15);
   };
-  stage.ondblclick = () => scale > 1 ? reset() : zoom(2);
+  stage.ondblclick = () => image && (scale > 1 ? reset() : zoom(2));
   stage.onpointerdown = e => {
-    if (e.button || scale === 1) return;
+    if (!image || e.button || scale === 1) return;
     stage.setPointerCapture(e.pointerId);
     drag = [e.clientX - x, e.clientY - y];
   };
@@ -708,26 +814,32 @@ async function viewImage(selected) {
   };
   stage.onlostpointercapture = () => drag = null;
   modal.onkeydown = e => {
-    if (e.key === 'ArrowLeft') show(-1);
-    if (e.key === 'ArrowRight') show(1);
+    if (menu.isConnected || e.target === player) return;
+    if (e.key === 'ArrowLeft' && entries.length > 1) show(-1);
+    if (e.key === 'ArrowRight' && entries.length > 1) show(1);
+    if (!image) return;
+    if (!next.hidden && e.key === 'PageDown') next.click();
+    if (!prev.hidden && e.key === 'PageUp') prev.click();
     if (e.key === '+' || e.key === '=') zoom(1.25);
     if (e.key === '-') zoom(0.8);
     if (e.key === '0') reset();
   };
   modal.addEventListener('close', () => {
+    generation++;
+    stopPlayer();
+    menu.remove();
     modal.onkeydown = null;
     if (stage.isConnected) panel.replaceChildren();
   }, { once: true });
   show(0);
 }
 document.querySelector('main').addEventListener('click', e => {
-  const image = e.target.closest('.preview')?.querySelector('img');
   const link = e.target.closest('.assistant a');
   if (link) e.preventDefault();
   const item = e.target.closest('.asset');
-  if (item?.asset.missing) locate(item);
-  else if (image) viewImage(image);
-  else if (item) openAsset(item);
+  if (item?.asset.missing) locate(item.asset, !!item.closest('#files'));
+  else if (item?.asset.kind) viewMedia(item);
+  else if (item) openAsset(item.asset);
   else if (link) invoke('open_link', { url: link.href });
 });
 // Pipe can inherit a terminal on stderr. Clean saved output as well as new replies.
@@ -1115,7 +1227,7 @@ function paintMessages(only) {
     row.querySelector('.download')?.remove();
     if (assets.length) {
       const b = button('', () => {
-        if (assets.length === 1 && assets[0].missing) locate(node.querySelector('.asset'));
+        if (assets.length === 1 && assets[0].missing) locate(assets[0]);
         else saveAssets(assets);
       }, 'download', 'download');
       b.title = saveLabel(assets);
@@ -1180,12 +1292,11 @@ window.addEventListener('focus', () => {
   collectAssets($('files'));
   collectAssets(box);
 });
-async function locate(item, directory = false) {
-  const { original, source } = item.asset;
-  const draft = item.closest('#files');
+async function locate({ original, source }, draft = false, directory = false) {
   const current = chat;
   const path = await dialog.open({ directory, title: `Locate ${source.split('/').pop()}` });
   if (!path || current !== chat) return;
+  if (modal.open) modal.close();
   if (draft) {
     files = files.map(f => f === original ? path : f);
     attachments();
@@ -1199,13 +1310,9 @@ async function locate(item, directory = false) {
     paintMessages();
   }
 }
-function openAsset(item, reveal = false) {
-  const { source, remote, embedded } = item.asset;
+function openAsset({ source, remote, embedded }, reveal = false) {
   if (remote) return invoke('open_link', { url: source });
-  if (embedded) {
-    const img = item.querySelector('img');
-    return img ? viewImage(img) : saveAssets([item.asset]);
-  }
+  if (embedded) return invoke('prepare_drag', { source }).then(path => invoke('open_file', { source: path, reveal }));
   return invoke('open_file', { source, reveal });
 }
 function saveLabel(assets) {
@@ -1216,26 +1323,30 @@ async function saveAssets(assets) {
   if (result) notice(result);
 }
 document.addEventListener('contextmenu', e => {
+  const entry = e.target.closest('.viewer')?.entry;
   const item = e.target.closest('.asset');
-  if (!item) return;
-  const asset = item.asset;
-  const scope = item.closest('#files, .message');
-  const all = collectAssets(scope);
+  if (!entry && !item) return;
+  const asset = entry?.asset || item.asset;
+  const scope = item?.closest('#files, .message');
+  const draft = entry ? entry.draft : scope.id === 'files';
+  const all = entry ? [...new Map(entry.assets.map(a => [a.source, a])).values()] : collectAssets(scope);
   menu.replaceChildren();
   if (asset.missing) {
-    menu.append(button('Locate file…', () => locate(item), '', 'clip'),
-      button('Locate folder…', () => locate(item, true), '', 'folder'));
+    menu.append(button('Locate file…', () => locate(asset, draft), '', 'clip'),
+      button('Locate folder…', () => locate(asset, draft, true), '', 'folder'));
   } else {
-    if (!asset.embedded || item.querySelector('img'))
-      menu.append(button('Open', () => openAsset(item), '', 'right'));
+    menu.append(button('Open', () => openAsset(asset), '', 'right'));
     if (!asset.remote && !asset.embedded)
-      menu.append(button('Show in folder', () => openAsset(item, true), '', 'folder'));
+      menu.append(button('Show in folder', () => openAsset(asset, true), '', 'folder'));
     menu.append(button(saveLabel([asset]), () => saveAssets([asset]), '', 'download'));
   }
   if (all.length > 1) menu.append(button('Save all…', () => saveAssets(all), '', 'download'));
   if (!asset.embedded) menu.append(button(asset.remote ? 'Copy URL' : 'Copy path',
     () => invoke('copy_text', { text: asset.source }), '', 'copy'));
-  if (scope.id === 'files') menu.append(button('Remove', () => removeFile(asset.original), 'danger', 'x'));
+  if (draft) menu.append(button('Remove', () => {
+    if (entry) modal.close();
+    removeFile(asset.original);
+  }, 'danger', 'x'));
   showMenu(e);
 });
 

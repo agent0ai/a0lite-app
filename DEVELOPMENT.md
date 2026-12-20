@@ -16,6 +16,8 @@ Choose **+ New project** at the bottom of the project list to add a folder. Righ
 
 Replies support GitHub-flavored Markdown, including tables and inline images. Local image paths resolve from the turn’s working directory; remote images load from their URLs without a referrer. Click an image in a draft or chat to view it. Use ←/→ to browse, scroll or +/− to zoom, drag to pan, 0 to fit and Esc to close. Local previews require the original file (up to 64 MiB).
 
+Click image, audio, video and PDF attachments to browse them together. Right-click inside the viewer for the same file actions as in chat. Arrow keys move between files; Page Up/Down change PDF pages. Image and PDF previews support zoom and pan. Playback depends on WebKit and installed codecs (GStreamer on Linux). Linux PDF previews use `pdfinfo` and `pdftoppm` when present. Use Open for unsupported formats or oversized local previews (64 MiB for images, 256 MiB for audio/video).
+
 Attachments and reply files point to originals, not snapshots. Right-click to open, show in folder, copy a path or URL, or save a copy. Drag out to copy. The message download icon saves one file by name or all distinct files to a chosen folder. Existing names are never overwritten. Folder copies reject links and special files; remote downloads are limited to 1 GiB each. Locating a moved file in a sent message or reply applies to that chat until restart and leaves the original prompt intact.
 
 Below messages, **Copy message** copies the original text. **Branch in new chat** creates an independent conversation through the selected user or assistant message, keeping the draft. Times follow the system locale; hover for the full date and time.

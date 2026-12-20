@@ -8,9 +8,9 @@ Cargo package, build script, icons, app config and runtime installer. `.github/`
 
 ## Local Contracts
 
-- `src/files.rs` owns file availability, open/reveal, native save dialogs and copy-only GTK/AppKit drag (`src/drag.m`). Keep blocking work off the UI thread. Never overwrite originals or existing copies. Reject recursive destinations, nested links and special files. Fetch HTTP(S) or decode embedded images only for explicit export; clean temporary drag files on exit.
+- `src/files.rs` owns file availability, open/reveal, native save dialogs and copy-only GTK/AppKit drag (`src/drag.m`). Keep blocking work off the UI thread. Never overwrite originals or existing copies. Reject recursive destinations, nested links and special files. Fetch HTTP(S) or decode embedded images only for user-requested export, open or preview; clear cached files on exit.
 - `copy_text` writes message text to the system clipboard. `paste` handles local paths, images and text.
-- `preview://localhost/` serves percent-encoded local image paths on the blocking pool. Limit to regular files up to 64 MiB with image signatures or SVG roots. Never serve arbitrary files. `open_link` accepts only HTTP(S) URLs and launches the system browser.
+- `src/preview.rs` serves `preview://localhost/` on the blocking pool. Require regular files and verify signatures. Limit images to 64 MiB; sandbox SVG roots. Serve audio/video to the app origin in bounded ranges. `pdf_page` renders only the requested page as PNG via Core Graphics (`src/pdf.m`) or host Poppler tools. Never serve arbitrary files or embed active documents. `open_link` accepts only HTTP(S) URLs and launches the system browser.
 - `login` runs one app-only `app-login` process, streaming device prompts over a channel. `cancel_login` signals stdin; `open_login` opens only the fixed OpenAI device URL.
 
 - Private app data: `agent/` is A0LITE_HOME, `screenshots/` holds pasted PNGs, `runtime` links to the verified installation. Use `host_command` to exclude AppImage library paths from host subprocesses, including curl. Strip inherited session and Python environment overrides. Never reuse system Python.

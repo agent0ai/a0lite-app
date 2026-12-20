@@ -1,11 +1,12 @@
 mod content;
 mod files;
+mod preview;
 #[cfg(target_os = "linux")]
 use gtk::gio::prelude::FileExt;
 use serde_json::{json, Value};
 use std::{
     env, fs,
-    io::{BufRead, BufReader, Read, Write},
+    io::{BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{ChildStdin, Command, Stdio},
@@ -468,51 +469,6 @@ async fn update(
     Ok(Some(release.version))
 }
 // Only serve images, never arbitrary local files or navigable HTML.
-fn preview(uri: &tauri::http::Uri) -> Option<tauri::http::Response<Vec<u8>>> {
-    const LIMIT: u64 = 64 * 1024 * 1024;
-    let path = percent_encoding::percent_decode_str(uri.path())
-        .decode_utf8()
-        .ok()?;
-    let path = Path::new(path.as_ref());
-    let meta = path.metadata().ok()?;
-    if !meta.is_file() || meta.len() == 0 || meta.len() > LIMIT {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    fs::File::open(path)
-        .ok()?
-        .take(LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() as u64 > LIMIT {
-        return None;
-    }
-    let mime = if path.extension()?.eq_ignore_ascii_case("svg") {
-        let xml = std::str::from_utf8(&bytes).ok()?.trim_start();
-        let root = if xml.starts_with("<?xml") {
-            xml.split_once("?>")?.1.trim_start()
-        } else {
-            xml
-        };
-        if !root.starts_with("<svg") {
-            return None;
-        }
-        "image/svg+xml"
-    } else {
-        let mime = infer::get(&bytes)?.mime_type();
-        if !mime.starts_with("image/") {
-            return None;
-        }
-        mime
-    };
-    tauri::http::Response::builder()
-        .header("Content-Type", mime)
-        .header("X-Content-Type-Options", "nosniff")
-        .header("Content-Security-Policy", "default-src 'none'; sandbox")
-        .body(bytes)
-        .ok()
-}
-
 fn main() {
     let mut context = tauri::generate_context!();
     let content = content::load(&mut context);
@@ -525,7 +481,7 @@ fn main() {
         })
         .register_asynchronous_uri_scheme_protocol("preview", |_, request, responder| {
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(preview(request.uri()).unwrap_or_else(|| {
+                responder.respond(preview::serve(&request).unwrap_or_else(|| {
                     tauri::http::Response::builder()
                         .status(404)
                         .body(Vec::new())
@@ -548,6 +504,7 @@ fn main() {
             copy_text,
             files::missing_files,
             files::open_file,
+            preview::pdf_page,
             files::save_files,
             files::prepare_drag,
             files::drag_file,
