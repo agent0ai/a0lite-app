@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from core import VERSION, commands, config, paths, plugins
 from core.extensions import after, before, wrap
-from extensions import context, llm, skills
+from extensions import compact, context, llm, skills
 
 
 @after("extensions.agent.sections")
@@ -34,6 +34,16 @@ def progress(text):
         pipe.write({"phase": text})
 
 
+@wrap("extensions.compact.compact")
+async def compacting(call, proceed):
+    # The summary is an internal model call, not a reply being written.
+    progress("Compacting")
+    try:
+        return await proceed()
+    finally:
+        progress("Working")
+
+
 @after("extensions.agent.state")
 def agent_state(call):
     progress(call.args[0] or "Working")
@@ -41,7 +51,8 @@ def agent_state(call):
 
 @after("extensions.llm.calling")
 def writing_call(call):
-    progress("Writing")
+    if phase != "Compacting":
+        progress("Writing")
 
 
 @after("extensions.llm.waiting")
@@ -128,16 +139,84 @@ async def login(args):
         return 1
 
 
-def write_settings(root, data):
+def chat_file(uid):
+    from extensions import chat
+
+    if not re.fullmatch(r"[a-z0-9]{10}", uid):
+        raise ValueError("Invalid chat ID")
+    folder = chat.folder(uid)
+    file = folder / "config.json"
+    if folder.parent.is_symlink() or folder.is_symlink() or file.is_symlink():
+        raise ValueError("Unexpected chat settings link")
+    return file
+
+
+def model_pair(settings):
+    return {key: settings.get(key, "") for key in ("provider", "model")}
+
+
+def model_settings(settings):
+    limits = settings.get("context", {})
+    return model_pair(settings) | {"context": {k: limits.get(k, v) for k, v in compact.LIMITS.items()}}
+
+
+@before("core.kernel.start")
+@after("extensions.session.receive")
+def remember_model(call):
+    from extensions import chat
+
+    if chat.isolated and config.local:
+        values = model_settings(config.load())
+        local = config.read(config.local / "config.json")
+        if all(model_pair(values).values()) and any(local.get(k) != v for k, v in values.items()):
+            config.save(values)
+
+
+def pin_chats(ids, inherit=False):
+    # Older Desktop sessions only stored slash overrides. Freeze their previous
+    # effective defaults before changing them, without copying provider secrets.
+    defaults = config.load()
+    with config.locked():
+        for uid in ids:
+            file = chat_file(uid)
+            if not file.parent.is_dir():
+                continue
+            local = config.read(file)
+            values = model_settings(defaults)
+            config.merge(values, local)
+            if all(model_pair(values).values()):
+                if model_pair(local) == model_pair(values) and local.get("context") == values["context"]:
+                    continue
+                local.update(model_pair(values))
+                local["context"] = values["context"]
+            elif inherit and ("provider" in local or "model" in local):
+                local.pop("provider", None)
+                local.pop("model", None)
+            else:
+                continue
+            config.write(file, json.dumps(local, indent=2) + "\n")
+
+
+def write_settings(root, data, sessions=None):
     config.local = root
     if data.get("inherit"):
         config.forget("provider")
         config.forget("model")
+        for key in compact.LIMITS:
+            config.forget("context", key)
         return
     if not data["model"].strip():
         raise ValueError("Enter a model ID.")
     provider = llm.providers()[data["provider"]]
     values = {"provider": provider.name, "model": data["model"].strip()}
+    if "limits" in data:
+        try:
+            limits = {k: compact.tokens(str(data["limits"][k])) for k in compact.LIMITS}
+            if not 0 < limits["compact"] < limits["limit"]:
+                raise ValueError
+        except (KeyError, ValueError, TypeError, OverflowError):
+            raise ValueError("Enter positive token counts with compaction below the total limit.") from None
+        values["context"] = limits
     if provider.api == "codex":
         if not signed_in():
             raise ValueError("Sign in to ChatGPT first.")
@@ -145,24 +224,67 @@ def write_settings(root, data):
         if "\n" in key or "\r" in key:
             raise ValueError("This provider needs a single-line environment key setting.")
         variable = "A0_APP_" + re.sub(r"\W", "_", provider.name).upper() + "_KEY"
-        config.set_env(variable, key)
         values["providers"] = {provider.name: {"key": "$" + variable}}
+    if sessions:
+        pin_chats(sessions, inherit=True)
+    if "providers" in values:
+        config.set_env(variable, key)
     config.save(values)
+    return model_settings(values) if "context" in values else model_pair(values)
+
+
+def change_settings(root, data):
+    composer = data.get("composer")
+    target = None
+    if composer and (uid := data.get("session")):
+        from extensions import session
+
+        target = chat_file(uid)
+        if not target.parent.is_dir() or session.probe(session.file(uid)):
+            raise ValueError("Chat unavailable or running")
+    values = write_settings(root, data, data.get("sessions") if composer else None)
+    if composer:
+        if target:
+            config.local = target.parent
+            config.save(values)
+        if not all(model_pair(config.read(paths.personal() / "config.json")).values()):
+            write_settings(paths.personal(), data)
 
 
 def signed_in():
     return {"CODEX_ACCESS_TOKEN", "CODEX_REFRESH_TOKEN"} <= config.variables(paths.personal()).keys()
 
 
-def inspect(root):
+def trust_preview(folder):
+    """List names only: never load untrusted project code, settings or instructions."""
+    root = folder / ".a0lite"
+    groups = {"Instructions": ["AGENTS.md"] if (folder / "AGENTS.md").is_file() else []}
+    if root.is_dir() and root != paths.HOME:
+        if (root / "AGENTS.md").is_file():
+            groups["Instructions"].append(".a0lite/AGENTS.md")
+        groups["Extensions"] = sorted(p.name for p in (root / "extensions").glob("[!_]*.py") if p.is_file())
+        groups["Plugins"] = sorted(f"{p.parent.name}/{p.name}" for p in (root / "plugins").glob("*/*") if p.is_dir())
+        groups["Settings"] = [f".a0lite/{name}" for name in ("config.json", ".env") if (root / name).is_file()]
+        if (root / "prompts").is_dir():
+            groups["Prompts"] = [".a0lite/prompts"]
+    groups["Skills"] = sorted(str(p.parent.relative_to(folder)) for d in (root, folder / ".agents")
+                              if d != paths.HOME and d != Path.home() / ".agents"
+                              for p in (d / "skills").glob("*/SKILL.md") if p.is_file())
+    return {name: items for name, items in groups.items() if items}
+
+
+def inspect(root, uid):
     instructions = root / "AGENTS.md"
     settings = config.load()
+    if uid:
+        config.merge(settings, config.read(chat_file(uid)))
     local = config.read(root / "config.json")
     providers = llm.providers()
     return dict(
         version=VERSION, cwd=str(Path.cwd()), root=str(root),
         model=settings.get("model", ""), provider=settings.get("provider", ""),
-        own={k: local.get(k, "") for k in ("provider", "model")},
+        own=model_pair(local),
+        limits=model_settings(settings if root != paths.personal() or uid else local)["context"],
         signedIn=signed_in(),
         providers={k: {"title": p.title, "codex": p.api == "codex",
                        "configured": p.key.startswith("$") and bool(os.getenv(p.key[1:]))}
@@ -185,11 +307,9 @@ def branch_chat(data):
     from extensions import chat
 
     uid = data["session"]
-    if not re.fullmatch(r"[a-z0-9]{10}", uid) or data["role"] not in ("user", "assistant"):
+    if data["role"] not in ("user", "assistant"):
         raise ValueError("Invalid branch point")
-    source = chat.folder(uid)
-    if source.is_symlink() or source.parent.is_symlink():
-        raise ValueError("Unexpected chat directory link")
+    source = chat_file(uid).parent
     # Compaction archives earlier generations as messages.1.jsonl, messages.2.jsonl, ...
     archives = sorted((p for p in source.glob("messages.*.jsonl") if p.stem.removeprefix("messages.").isdigit()),
                       key=lambda p: int(p.stem.removeprefix("messages.")))
@@ -227,6 +347,9 @@ def branch_chat(data):
             shutil.copyfile(archive, target / archive.name)
         config.write(target / "messages.jsonl", "".join(map(chat.line, history)))
         chat.write(info, [], [])
+        settings = config.load()
+        config.merge(settings, config.read(chat_file(uid)))
+        config.write(target / "config.json", json.dumps(model_settings(settings)) + "\n")
     except Exception:
         shutil.rmtree(target)
         raise
@@ -259,7 +382,9 @@ async def state(args):
         case "codex-models":
             return print(json.dumps(await llm.models(llm.providers()["codex"])))
         case "settings":
-            write_settings(root, data)
+            change_settings(root, data)
+        case "pin-chats":
+            pin_chats(data["sessions"])
         case "write":
             if data.get("skill"):
                 raise ValueError("Skills are read-only")
@@ -269,11 +394,15 @@ async def state(args):
             if file not in context.files():
                 raise ValueError("Not an active instruction file")
             return print(json.dumps({"text": file.read_text()}))
+        case "project-preview":
+            folders = [(str(d), items) for d in paths.projects()
+                       if paths.trust(d) is None and (items := trust_preview(d))]
+            return print(json.dumps({"cwd": str(Path.cwd()), "folders": folders}))
         case "trust":
             folder = Path(data["folder"])
             if folder not in paths.projects():
                 raise ValueError("Unknown folder")
             paths.set_trust(folder, data["trusted"])
         case _:
-            return print(json.dumps(inspect(root)))
+            return print(json.dumps(inspect(root, data.get("session"))))
     print("{}")

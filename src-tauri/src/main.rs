@@ -80,8 +80,14 @@ fn cli(app: &AppHandle, cwd: &str) -> Reply<Command> {
 const PLUGIN: &str = include_str!("../../plugin/app.py");
 const MANIFEST: &str = include_str!("../../plugin/plugin.json");
 
-fn runtime(app: &AppHandle, folder: &Path, action: &str, version: &str) -> Reply<Vec<u8>> {
-    let output = run(app, "sh")
+fn runtime(
+    app: &AppHandle,
+    folder: &Path,
+    action: &str,
+    version: &str,
+    progress: Option<&Channel<u8>>,
+) -> Reply<Vec<u8>> {
+    let mut child = run(app, "sh")
         .current_dir(folder)
         .args([
             "-c",
@@ -90,19 +96,41 @@ fn runtime(app: &AppHandle, folder: &Path, action: &str, version: &str) -> Reply
             action,
             version,
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(err)?;
+    // Drain diagnostics concurrently, even when the installer produces a lot of output.
+    let output = std::thread::scope(|scope| {
+        if let Some(channel) = progress {
+            let stages = BufReader::new(child.stdout.take().unwrap());
+            scope.spawn(move || {
+                for line in stages.lines().map_while(Result::ok) {
+                    if let Ok(step) = line.parse() {
+                        let _ = channel.send(step);
+                    }
+                }
+            });
+        }
+        child.wait_with_output()
+    })
+    .map_err(err)?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned());
     }
     Ok(output.stdout)
 }
 
-fn prepare_plugin(app: &AppHandle, folder: &Path, action: &str) -> Reply<()> {
+fn prepare_plugin(
+    app: &AppHandle,
+    folder: &Path,
+    action: &str,
+    progress: &Channel<u8>,
+) -> Reply<()> {
     let (plugin, manifest) = content::plugin(app);
     fs::write(folder.join("app.py"), plugin).map_err(err)?;
     fs::write(folder.join("plugin.json"), manifest).map_err(err)?;
-    if let Err(error) = runtime(app, folder, action, "") {
+    if let Err(error) = runtime(app, folder, action, "", Some(progress)) {
         // Never treat a failed plugin refresh as verified on the next launch.
         let _ = fs::remove_file(folder.join("app.py"));
         return Err(error);
@@ -111,7 +139,7 @@ fn prepare_plugin(app: &AppHandle, folder: &Path, action: &str) -> Reply<()> {
 }
 
 #[tauri::command]
-async fn install(app: AppHandle, repair: bool) -> Reply<String> {
+async fn install(app: AppHandle, repair: bool, progress: Channel<u8>) -> Reply<String> {
     let base = data(&app);
     fs::create_dir_all(&base).map_err(err)?;
     fs::set_permissions(&base, fs::Permissions::from_mode(0o700)).map_err(err)?;
@@ -128,14 +156,14 @@ async fn install(app: AppHandle, repair: bool) -> Reply<String> {
         if fs::read_to_string(folder.join("app.py")).ok() != Some(plugin)
             || fs::read_to_string(folder.join("plugin.json")).ok() != Some(manifest)
         {
-            prepare_plugin(&app, &folder, "plugin")?;
+            prepare_plugin(&app, &folder, "plugin", &progress)?;
         }
         return Ok(default);
     }
     let folder = base.join(format!("runtime-{}", stamp()));
     fs::create_dir_all(&folder).map_err(err)?;
     let prepare = || -> Reply<()> {
-        prepare_plugin(&app, &folder, "install")?;
+        prepare_plugin(&app, &folder, "install", &progress)?;
         let next = base.join("next");
         let _ = fs::remove_file(&next);
         std::os::unix::fs::symlink(&folder, &next).map_err(err)?;
@@ -365,9 +393,13 @@ fn paste(app: AppHandle) -> Reply<Value> {
     Ok(json!({"text":board.wait_for_text().unwrap_or_default().as_str()}))
 }
 #[tauri::command]
-async fn runtime_update(app: AppHandle, target: Option<String>) -> Reply<String> {
+async fn runtime_update(
+    app: AppHandle,
+    target: Option<String>,
+    progress: Channel<u8>,
+) -> Reply<String> {
     let folder = data(&app).join("runtime").canonicalize().map_err(err)?;
-    let output = runtime(&app, &folder, "check", "")?;
+    let output = runtime(&app, &folder, "check", "", None)?;
     let plan: Value = serde_json::from_slice(&output).map_err(err)?;
     let changes = plan["changes"]
         .as_array()
@@ -385,13 +417,17 @@ async fn runtime_update(app: AppHandle, target: Option<String>) -> Reply<String>
         if target != version {
             return Err("Runtime release changed. Check again.".into());
         }
-        runtime(&app, &folder, "update", version)?;
+        runtime(&app, &folder, "update", version, Some(&progress))?;
     }
     Ok(version.to_owned())
 }
 
 #[tauri::command]
-async fn update(app: AppHandle, target: Option<String>) -> Reply<Option<String>> {
+async fn update(
+    app: AppHandle,
+    target: Option<String>,
+    progress: Channel<u8>,
+) -> Reply<Option<String>> {
     let Some(key) = content::key() else {
         return Ok(None);
     };
@@ -411,11 +447,18 @@ async fn update(app: AppHandle, target: Option<String>) -> Reply<Option<String>>
             return Err("Desktop release changed. Check again.".into());
         }
         let next = semver::Version::parse(&target).map_err(err)?;
+        let _ = progress.send(2);
         if next.major == package.version.major {
             content::stage(&package.root, &package.version, &release.raw_json)?;
+            let _ = progress.send(3);
         } else {
             release
-                .download_and_install(|_, _| {}, || {})
+                .download_and_install(
+                    |_, _| {},
+                    || {
+                        let _ = progress.send(3);
+                    },
+                )
                 .await
                 .map_err(err)?;
         }

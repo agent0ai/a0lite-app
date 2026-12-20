@@ -99,9 +99,8 @@ jobs:
           HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_KEY" != true ]; then
-            test -z "$PREVIOUS" || { echo 'Missing TAURI_SIGNING_PRIVATE_KEY'; exit 1; }
             echo 'offline=true' >> "$GITHUB_OUTPUT"
-            echo 'First build awaits offline updater signing. No release created.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'Native build awaits offline updater signing. No release created.' >> "$GITHUB_STEP_SUMMARY"
           fi
       - if: needs.plan.outputs.mode == 'build' && steps.signing.outputs.offline != 'true'
         run: npm install --no-save @tauri-apps/cli@2.13.1

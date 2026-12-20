@@ -260,6 +260,7 @@ header {
   margin-right: 18px;
 }
 #thread {
+  overflow-anchor: none;
   flex: 1;
   overflow: auto;
   scrollbar-width: thin;
@@ -699,6 +700,32 @@ dialog {
   max-height: 90vh;
   box-shadow: 0 15px 90px #0a1e4244;
 }
+dialog:has(#panel > .setup-status) {
+  width: min(420px, 92vw);
+  padding: 24px;
+}
+.setup-status { width: 100%; }
+.setup-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.setup-line strong { font-weight: 500; }
+.setup-line > span:last-child {
+  margin-left: auto;
+  color: var(--quiet);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.setup-track { display: flex; gap: 5px; margin: 12px 0; }
+.setup-track i {
+  flex: 1;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--border);
+}
+.setup-track .filled { background: var(--accent); }
+#update + div { width: 100%; padding: 8px 0; }
 dialog::backdrop {
   background: #10152499;
 }
@@ -735,6 +762,29 @@ small {
 .archived-chat > span { flex: 1; }
 #panel .archived-chat button { border: 0; }
 #sources { margin-bottom: 14px; }
+.trust-path {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--dim);
+  font-size: 13px;
+}
+.trust-path svg { color: var(--accent); }
+.trust-preview {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 24px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 13px;
+  max-height: 40vh;
+  overflow: auto;
+}
+.trust-preview dt { color: var(--quiet); }
+.trust-preview dd { margin: 0; white-space: pre-line; }
+#panel .trust-preview + p { margin: 16px 0 22px; }
 #panel details { margin: 0; }
 #panel summary { width: 100%; padding: 8px 4px; }
 .inventory > div { padding: 6px 8px 8px 21px; }
@@ -764,6 +814,17 @@ select,
   border: 1px solid var(--border);
   margin-top: 6px;
   font-size: 14px;
+}
+#limits label { flex: 1; min-width: 0; margin: 0; }
+#panel input:not([type=radio]), #panel select { height: 43px; }
+#panel select {
+  -webkit-appearance: none;
+  appearance: none;
+  padding-right: 36px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4 6l4 4 4-4' fill='none' stroke='%23828da0' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 12px center;
+  background-size: 16px;
 }
 fieldset {
   margin: 18px 0;

@@ -30,6 +30,17 @@ with tempfile.TemporaryDirectory() as tmp:
     commands = {c['names'][0]: c for c in initial['commands']}
     assert not {'app-state', 'app-login'}.intersection(commands)
     assert commands['info']['description'] and 'shared' in commands['init']['options']
+    limits = dict(compact=64000, limit=96000)
+    state(action='settings', project=True, composer=True, provider='openrouter', model='first', limits=limits)
+    assert state(cwd=tmp)['limits'] == state(project=True)['limits'] == limits
+    try:
+        state(action='settings', project=True, provider='openrouter', model='bad', limits=dict(compact=10, limit=10))
+    except subprocess.CalledProcessError:
+        assert state(project=True)['limits'] == limits
+    else:
+        raise AssertionError('Invalid context limits accepted')
+    assert state(cwd=tmp)['model'] == 'first'
+    state(action='settings', project=True, inherit=True)
     state(action='settings', provider='openrouter', model='shared')
     state(action='settings', project=True, provider='openai', model='private')
     assert state()['model'] == 'private' and state(cwd=tmp)['model'] == 'shared'
@@ -54,11 +65,32 @@ with tempfile.TemporaryDirectory() as tmp:
     assert start == resumed and str(project) in reply['output']
     folder = Path(env['A0LITE_HOME']) / 'chats' / start['session']
     assert folder.is_dir()
+    state(action='settings', project=True, provider='openai', model='new-default', limits=dict(compact='50k', limit='60k'))
+    assert state(project=True)['limits'] == dict(compact=50000, limit=60000)
+    assert state(**start)['limits'] == limits
+    assert state(**start)['model'] == 'shared' and state(**start)['provider'] == 'openrouter'
+    state(action='settings', project=True, inherit=True)
+    other = run('--isolated', 'pipe', command='/model')[0]
+    empty = run('--isolated', 'pipe', command='/provider openai')[0]
+    assert state(**empty)['model'] == '' and state(**empty)['provider'] == 'openai'
+    state(action='settings', project=True, composer=True, provider='openai', model='chosen',
+          sessions=[other['session'], empty['session']], limits=dict(compact='40k', limit='80k'), **start)
+    assert state(**start)['limits'] == state(project=True)['limits'] == dict(compact=40000, limit=80000)
+    assert state(**other)['limits'] == state(cwd=tmp)['limits'] == limits
+    run('--isolated', 'resume', start['session'], 'pipe', command='/context 30k 70k')
+    assert state(**start)['limits'] == dict(compact=30000, limit=70000)
+    assert state(**start)['model'] == state()['model'] == state(**empty)['model'] == 'chosen'
+    assert state(**other)['model'] == state(cwd=tmp)['model'] == 'shared'
+    run('--isolated', 'resume', start['session'], 'pipe', command='/model override')
+    assert state(**start)['model'] == 'override' and state()['model'] == 'chosen'
+    state(action='settings', project=True, inherit=True)
+    assert state(**start)['provider'] == 'openai' and state(**start)['model'] == 'override'
     history = [dict(role='user', content='First'), dict(role='assistant', content='OK'),
                dict(role='user', content='Second'), dict(role='assistant', content='OK'),
                dict(role='user', content='Later')]
     (folder / 'messages.jsonl').write_text(''.join(json.dumps(m) + '\n' for m in history))
     branch = state(action='branch-chat', session=start['session'], role='assistant', text='OK', occurrence=2)
+    assert state(**branch)['model'] == 'override' and state(**branch)['limits'] == state(**start)['limits']
     branch_file = folder.parent / branch['session'] / 'messages.jsonl'
     assert branch != start and list(map(json.loads, branch_file.read_text().splitlines())) == history[:4]
     try:
@@ -70,4 +102,24 @@ with tempfile.TemporaryDirectory() as tmp:
     state(action='delete-chats', sessions=[start['session']])
     assert not folder.exists() and project.is_dir() and state()['model'] == 'shared'
     assert run('--isolated', 'resume', branch['session'], 'pipe', command='/info')[0] == branch
-    print('App plugin, scopes, instructions, skill, slash commands, resume, branching and deletion passed.')
+    def preview():
+        return state(action='project-preview')['folders']
+
+    path = str(project.resolve())
+    assert path not in dict(preview())
+    (project / 'AGENTS.md').write_text('Shared instructions')
+    extension = project / '.a0lite/extensions/example.py'
+    extension.parent.mkdir(parents=True)
+    extension.write_text('raise RuntimeError("Not trusted")')
+    shared = project / '.agents/skills/design/SKILL.md'
+    shared.parent.mkdir(parents=True)
+    shared.touch()
+    assert preview()[0] == [path, {'Instructions': ['AGENTS.md'], 'Extensions': ['example.py'],
+                                  'Skills': ['.agents/skills/design']}]
+    state(action='trust', folder=path, trusted=False)
+    assert path not in dict(preview()) and not state()['folders'][path]
+    extension.unlink()
+    shared.unlink()
+    state(action='trust', folder=path, trusted=True)
+    assert path not in dict(preview()) and path + '/AGENTS.md' in state()['context']
+    print('App plugin, scopes, instructions, trust, skill, slash commands, resume, branching and deletion passed.')

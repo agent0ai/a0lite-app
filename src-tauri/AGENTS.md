@@ -14,6 +14,7 @@ Cargo package, build script, icons, app config and runtime installer. `.github/`
 
 - Private app data: `agent/` is A0LITE_HOME, `screenshots/` holds pasted PNGs, `runtime` links to the verified installation. Use `host_command` to exclude AppImage library paths from host subprocesses, including curl. Strip inherited session and Python environment overrides. Never reuse system Python.
 - Only first launch and explicit Reinstall provision a new environment. Test before switching the symlink. Refresh changed active plugin files in place.
+- `install`, `runtime_update` and `update` take a `progress` channel of one-based stage numbers matching `ui/app.js` setupSteps. Keep dry-run stdout as JSON; other runtime actions reserve stdout for stage numbers and stderr for diagnostics.
 - `runtime_update` checks uv's dry-run plan, rechecks the approved version, upgrades only A0 Lite and required dependencies in the existing env and rolls back on failed verification. Keep uv and Python. `update` stages compatible content or installs a signed new shell and restarts; unsigned builds skip only this component.
 - Reset backs up settings and trust, not chats. Never modify shell startup files.
 - `turn` uses `--isolated [resume ID] pipe` in the selected CWD. Run blocking Pipe I/O on the blocking pool so concurrent chats do not starve other commands. Each turn has its own Tauri JSON event channel. `stop` addresses only the requested session. Use CLI `app-state` on stdin for settings; never pass keys in argv.

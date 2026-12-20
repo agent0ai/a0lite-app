@@ -83,7 +83,7 @@ let project,
   ready = false;
 function save() {
   try {
-    localStorage.workspace = JSON.stringify(store);
+    localStorage.workspace = JSON.stringify(store, (key, value) => key === 'messages' || key === 'offset' ? undefined : value);
   } catch {
     notice('Not enough storage to save the chat list.');
   }
@@ -91,15 +91,19 @@ function save() {
 function scopedRequest({ cwd }, scoped) {
   return (data = {}) => invoke('project', { cwd, request: { project: scoped, ...data } });
 }
+let refreshing = 0;
 async function refresh() {
+  const id = ++refreshing;
   const current = project;
   const cwd = current.cwd;
-  const data = await scopedRequest(current, true)();
-  if (current !== project || cwd !== current.cwd) return;
+  const data = await scopedRequest(current, true)({ session: chat.session });
+  if (id !== refreshing || current !== project || cwd !== current.cwd) return;
   info = data;
   if (document.activeElement === input) suggestCommands();
   $('model').innerHTML = icon('model');
-  $('model').append(el('span', info.model || 'Choose model'));
+  const label = [info.provider, info.model || 'Choose model'].filter(Boolean).join(' · ');
+  $('model').title = label;
+  $('model').append(el('span', label));
 }
 // Store a palette name, not a theme-specific color.
 const colors = {
@@ -150,6 +154,7 @@ function nearEnd() {
 }
 thread.addEventListener('scroll', () => {
   follow = nearEnd();
+  scrollHistory();
   markRead();
 });
 thread.addEventListener('load', () => {
@@ -275,8 +280,17 @@ function syncSidebar() {
   save();
   sidebar();
 }
-async function select(p, c = { messages: [] }, keepDraft = false) {
+let selecting = 0;
+async function select(p, c = { messages: [], offset: 0 }, keepDraft = false) {
   if (branching) return;
+  const id = ++selecting;
+  if (!c.messages) {
+    const last = await readHistory(c, undefined, true);
+    if (id !== selecting) return;
+    c.messages = last?.value.messages || [];
+    c.offset = last?.key[1] || 0;
+  }
+  if (chat && chat !== c) releaseHistory(chat);
   if (!keepDraft) {
     if (chat?.title) drafts.set(chat, { text: input.value, files, height: input.style.height });
     const draft = drafts.get(c);
@@ -288,6 +302,7 @@ async function select(p, c = { messages: [] }, keepDraft = false) {
   project = p;
   chat = c;
   info = null;
+  $('model').textContent = '';
   hideCommands();
   syncSidebar();
   render();
@@ -434,6 +449,37 @@ function projectTabs(p, current) {
 function globalTabs(current) {
   tabs({ Model: () => settings(false), Context: () => context(false), Runtime: runtime }, current);
 }
+function askTrust(cwd, folder, groups) {
+  openPanel(folder === cwd ? 'Trust this folder?' : 'Trust this parent folder?',
+    `<div class="trust-path"></div><dl class="trust-preview"></dl>
+    <p>Instructions and skills can guide the agent. Extensions and plugins can run code. Only trust folders from sources you know.</p>`);
+  const path = panel.querySelector('.trust-path');
+  path.innerHTML = icon('folder');
+  path.append(el('span', folder));
+  const list = panel.querySelector('dl');
+  for (const [label, items] of Object.entries(groups)) {
+    list.append(el('dt', label), el('dd', items.join('\n')));
+  }
+  return new Promise(resolve => {
+    const cancel = () => resolve(false);
+    modal.addEventListener('close', cancel, { once: true });
+    const row = el('div', '', 'row');
+    const choose = async trusted => {
+      row.inert = true;
+      try {
+        await invoke('project', { cwd, request: { action: 'trust', folder, trusted } });
+        modal.removeEventListener('close', cancel);
+        resolve(modal.open && row.isConnected);
+      } finally {
+        row.inert = false;
+      }
+    };
+    const skip = button('Continue without trust', () => choose(false));
+    row.append(skip, button('Trust folder', () => choose(true), 'primary'));
+    panel.append(row);
+    skip.focus({ preventScroll: true });
+  });
+}
 function editProject(p) {
   if (branching) return;
   openPanel(
@@ -467,8 +513,13 @@ function editProject(p) {
       cwd = $('cwd').value.trim();
     if (!name || !cwd.startsWith('/')) return notice('Enter a name and absolute folder path.');
     const saveButton = $('save');
-    const { cwd: real } = await invoke('project', { cwd, request: {} });
+    const { cwd: real, folders } = await invoke('project', { cwd, request: { action: 'project-preview' } });
     if (!modal.open || !saveButton.isConnected) return;
+    if (p?.cwd !== real) {
+      for (const [folder, groups] of folders) {
+        if (!(await askTrust(real, folder, groups))) return;
+      }
+    }
     modal.close();
     if (!p) {
       const created = { name, color, cwd: real, chats: [] };
@@ -481,10 +532,25 @@ function editProject(p) {
   };
 }
 // Browse the images already displayed in this conversation or pending draft.
-function viewImage(selected) {
+async function viewImage(selected) {
   const scope = selected.closest('#files, #messages');
-  const images = [...scope.querySelectorAll('.preview img')];
+  let images = [...scope.querySelectorAll('.preview img')];
   let index = images.indexOf(selected), scale, x, y, drag;
+  if (scope === box && lengthOf(chat) > visible.size) {
+    images = [];
+    await visitMessages(chat, (m, i) => {
+      const node = visible.get(i);
+      if (node) {
+        images.push(...node.querySelectorAll('.preview img'));
+        return;
+      }
+      if (m.role === 'assistant' && /[!\[\/]/.test(m.text))
+        markdown(document.createDocumentFragment(), m.text, m.cwd || project.cwd, images);
+      for (const file of m.files || []) preview(file, null, null, images);
+    });
+    if (!selected.isConnected) return;
+    index = images.indexOf(selected);
+  }
   openPanel('Image');
   const stage = el('div', '', 'viewer');
   const image = el('img');
@@ -593,33 +659,124 @@ function shell(node, text) {
   }
 }
 
-// Keep potentially large tool transcripts out of the synchronous workspace quota.
+// Only the live tail and the visible window need to stay in memory.
+const chunk = 32;
 const transcripts = new Promise((resolve, reject) => {
-  const request = indexedDB.open('activity', 1);
-  request.onupgradeneeded = () => request.result.createObjectStore('calls');
+  const request = indexedDB.open('activity', 2);
+  request.onupgradeneeded = e => {
+    if (!e.oldVersion) request.result.createObjectStore('calls');
+    const history = request.result.createObjectStore('history');
+    history.createIndex('steps', 'steps', { multiEntry: true });
+  };
   request.onsuccess = () => resolve(request.result);
   request.onerror = () => reject(request.error);
 });
+function completed(tx) {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = resolve;
+    tx.onabort = () => reject(tx.error);
+  });
+}
+function historyRange(c, start = 0, end = Infinity) {
+  return IDBKeyRange.bound([c.history, start], [c.history, end]);
+}
+async function readHistory(c, range = historyRange(c), last = false) {
+  const records = (await transcripts).transaction('history').objectStore('history');
+  const request = last ? records.openCursor(range, 'prev') : records.getAll(range);
+  return new Promise((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+const saving = new WeakMap();
+function releaseHistory(c) {
+  if (turns.has(c) || saving.has(c)) return;
+  delete c.messages;
+  delete c.offset;
+}
+function writeChunk(records, id, offset, messages) {
+  const steps = messages.flatMap(m => m.tools?.map(t => t.id).filter(Boolean) || []);
+  records.put({ messages, steps }, [id, offset]);
+}
+async function persist(c) {
+  c.history ||= crypto.randomUUID();
+  const db = await transcripts;
+  const tx = db.transaction('history', 'readwrite');
+  const records = tx.objectStore('history');
+  const done = completed(tx);
+  saving.set(c, done);
+  for (let i = 0; i < c.messages.length; i += chunk) {
+    writeChunk(records, c.history, c.offset + i, c.messages.slice(i, i + chunk));
+  }
+  await done;
+  if (saving.get(c) !== done) return;
+  saving.delete(c);
+  if (c !== chat) releaseHistory(c);
+}
+async function migrateHistory() {
+  await transcripts;
+  const legacy = store.projects.flatMap(p => [...p.chats, ...(p.archived || [])]).filter(c => c.messages);
+  for (const c of legacy) {
+    c.offset = 0;
+    if (c.session) c.legacyModel = true;
+    await persist(c);
+  }
+  // Leave the original workspace intact until every write has committed.
+  if (legacy.length) save();
+}
+// Whole-chat actions visit one page at a time, including the unsaved live tail.
+async function visitMessages(c, visit, end = Infinity, copyTo) {
+  const offset = c.offset, tail = c.messages.slice();
+  const tx = (await transcripts).transaction('history', copyTo ? 'readwrite' : 'readonly');
+  const records = tx.objectStore('history');
+  const page = (start, messages) => {
+    const items = messages.slice(0, end - start + 1);
+    if (copyTo) writeChunk(records, copyTo, start, items);
+    else items.forEach((m, i) => visit(m, start + i));
+  };
+  if (offset) {
+    const request = records.openCursor(historyRange(c, 0, Math.min(end, offset - 1)));
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (cursor) {
+        page(cursor.key[1], cursor.value.messages);
+        cursor.continue();
+      } else finish();
+    };
+  } else finish();
+  function finish() {
+    for (let i = 0; i < tail.length && offset + i <= end; i += chunk)
+      page(offset + i, tail.slice(i, i + chunk));
+  }
+  await completed(tx);
+}
 async function calls(mode = 'readonly') {
   const tx = (await transcripts).transaction('calls', mode);
   tx.onabort = () => notice(tx.error || 'Could not access command history');
   return tx.objectStore('calls');
 }
 async function forgetCalls(chats) {
-  // Branches share immutable transcripts until their last reference is removed.
-  const ids = new Set(chats.flatMap(c => c.messages.flatMap(m => (m.tools || []).map(t => t.id))).filter(Boolean));
-  if (!ids.size) return;
-  for (const p of store.projects) for (const c of [...p.chats, ...(p.archived || [])]) {
-    if (chats.includes(c)) continue;
-    for (const m of c.messages) for (const tool of m.tools || []) ids.delete(tool.id);
+  // Test references after deleting the pages, in the same transaction.
+  const tx = (await transcripts).transaction(['history', 'calls'], 'readwrite');
+  const records = tx.objectStore('history');
+  const index = records.index('steps');
+  for (const c of chats) {
+    const range = historyRange(c);
+    const cursor = records.openCursor(range);
+    cursor.onsuccess = () => {
+      const row = cursor.result;
+      if (!row) return;
+      row.delete();
+      for (const id of row.value.steps) {
+        const check = index.getKey(id);
+        check.onsuccess = () => {
+          if (!check.result) tx.objectStore('calls').delete(id);
+        };
+      }
+      row.continue();
+    };
   }
-  if (!ids.size) return;
-  const records = await calls('readwrite');
-  for (const id of ids) records.delete(id);
-  await new Promise((resolve, reject) => {
-    records.transaction.oncomplete = resolve;
-    records.transaction.onabort = () => reject(records.transaction.error);
-  });
+  await completed(tx);
 }
 const live = new Map();
 function status(tool) {
@@ -668,13 +825,30 @@ async function finishCall({ tool, record }, output) {
   (await calls('readwrite')).put(record, tool.id);
 }
 function activity(group, tools) {
-  if (!group.firstChild) group.append(el('summary'));
-  const failed = tools.filter(t => t.ok === false).length;
+  if (!group.firstChild) {
+    group.append(el('summary'));
+    group.limit = 100;
+    group.ontoggle = () => {
+      if (group.open) activity(group, tools);
+      else {
+        group.replaceChildren(group.firstChild);
+        group.limit = 100;
+      }
+    };
+  }
   const summary = group.firstChild;
-  const label = tools.every(t => !t.name || t.name === 'terminal') ? 'command' : 'action';
-  const title = `${tools.length} ${label}${tools.length === 1 ? '' : 's'}` + (failed ? ` · ${failed} failed` : '');
+  // toolStart can replace the last provisional string without changing length.
+  for (let i = group.checked || 0; i < tools.length; i++) {
+    if (tools[i].name && tools[i].name !== 'terminal') group.mixed = true;
+  }
+  group.checked = tools.length - 1;
+  const label = group.mixed ? 'action' : 'command';
+  const title = `${tools.length} ${label}${tools.length === 1 ? '' : 's'}`;
   if (summary.textContent !== title) summary.textContent = title;
-  tools.forEach((tool, i) => {
+  if (!group.open) return;
+  const limit = Math.min(group.limit, tools.length);
+  for (let i = 0; i < limit; i++) {
+    const tool = tools[i];
     let row = group.children[i + 1];
     if (row?.tool !== tool) {
       const code = el('code');
@@ -694,38 +868,49 @@ function activity(group, tools) {
       row.setAttribute('aria-description', state);
       row.lastChild.textContent = duration(tool);
     }
-  });
+  }
+  if (limit < tools.length && !group.children[limit + 1]) {
+    group.append(button('Show more', e => {
+      e.currentTarget.remove();
+      group.limit += 100;
+      activity(group, tools);
+    }));
+  }
 }
 function promptText(m) {
   return m.text + (m.files?.length ? '\n\nLocal attachments (use these paths):\n' + m.files.join('\n') : '');
 }
 let branching = false;
-async function branchChat(m) {
+async function branchChat(m, index) {
   if (turns.has(chat) || branching) return;
   const p = project, source = chat;
-  const messages = source.messages.slice(0, source.messages.indexOf(m) + 1);
-  const text = promptText(m);
-  const occurrence = messages.filter(item => item.role === m.role && promptText(item) === text).length;
   branching = true;
-  let result;
+  const branch = { history: crypto.randomUUID() };
   try {
-    result = await scopedRequest(p)({
+    const text = promptText(m);
+    let occurrence = 0;
+    await visitMessages(source, item => {
+      if (item.role === m.role && promptText(item) === text) occurrence++;
+    }, index);
+    const result = await scopedRequest(p)({
       action: 'branch-chat', session: source.session, role: m.role, text, occurrence,
     });
+    branch.session = result.session;
+    await visitMessages(source, null, index, branch.history);
   } finally {
     branching = false;
   }
   const base = source.title.replace(/^Branch(?: \d+)? · /, '');
   let title = `Branch · ${base}`;
   for (let n = 2; p.chats.some(c => c.title === title); n++) title = `Branch ${n} · ${base}`;
-  const branch = { session: result.session, title, messages };
+  branch.title = title;
   p.chats.unshift(branch);
   return select(p, branch, true);
 }
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'medium' });
-function messageActions(m) {
+function messageActions(m, index) {
   const row = el('div', '', 'message-actions');
   function action(name, glyph, click) {
     const b = button('', click, '', glyph);
@@ -741,7 +926,7 @@ function messageActions(m) {
     setTimeout(() => { copy.innerHTML = icon('copy'); }, 1400);
   });
   if (m.role === 'assistant' || (m.role === 'user' && !m.text.startsWith('/')))
-    action('Branch in new chat', 'branch', () => branchChat(m)).className = 'branch';
+    action('Branch in new chat', 'branch', () => branchChat(m, index)).className = 'branch';
   if (m.at) {
     const date = new Date(m.at);
     const format = date.toDateString() === new Date().toDateString() ? clock : calendar;
@@ -752,28 +937,83 @@ function messageActions(m) {
   }
   return row;
 }
-function render() {
-  const box = $('messages');
-  const turn = turns.get(chat), busy = !!turn;
-  if (box.chat !== chat || chat.messages.at(-1)?.role === 'user') follow = true;
-  if (box.chat !== chat) {
-    box.replaceChildren();
-    box.chat = chat;
+// Estimate unmounted heights for scrollbar jumps. Re-anchor on a retained row
+// when sliding the window so variable-height Markdown doesn't move underfoot.
+const box = $('messages');
+const estimate = 110, windowSize = chunk * 2;
+let windowStart = 0, loading, visible = new Map();
+function lengthOf(c) {
+  return c.offset + c.messages.length;
+}
+function scrollHistory() {
+  if (!chat || box.chat !== chat || !box.childElementCount) return;
+  const end = lengthOf(chat);
+  const top = thread.getBoundingClientRect().top;
+  const first = box.firstElementChild.getBoundingClientRect().top - top;
+  const last = box.lastElementChild.getBoundingClientRect().bottom - top;
+  let start = windowStart;
+  if (follow) start = end - windowSize;
+  else if (first > -500 && windowStart) start -= chunk + Math.max(0, Math.floor(first / estimate));
+  else if (last < thread.clientHeight + 500 && windowStart + windowSize < end)
+    start += chunk + Math.max(0, Math.floor((thread.clientHeight - last) / estimate));
+  showWindow(start);
+}
+function showWindow(start) {
+  const c = chat, end = lengthOf(c);
+  start = Math.max(0, Math.min(start, end - windowSize));
+  if (loading?.chat === c && loading.start === start) return;
+  loading = null;
+  if (start === windowStart && visible.has(start) && visible.has(Math.min(end, start + windowSize) - 1)) return;
+  const from = Math.floor(start / chunk) * chunk;
+  const missing = Math.min(c.offset, start + windowSize);
+  if (start >= missing || (visible.has(start) && visible.has(missing - 1))) return mount(start, []);
+  const request = loading = { chat: c, start };
+  readHistory(c, historyRange(c, from, missing - 1)).then(rows => {
+    if (loading !== request || chat !== c) return;
+    loading = null;
+    mount(start, rows.flatMap(row => row.messages));
+  });
+}
+function mount(start, earlier) {
+  const end = lengthOf(chat), stop = Math.min(end, start + windowSize);
+  const anchor = follow ? null : visible.get(Math.max(start, windowStart));
+  const y = anchor?.getBoundingClientRect().top;
+  for (const [i, node] of visible) if (i < start || i >= stop) {
+    node.remove();
+    visible.delete(i);
   }
-  document.body.classList.toggle('empty', !chat.messages.length);
-  // Retain disclosures, focus and selection while the assistant streams.
-  chat.messages.forEach((m, i) => {
-    let node = box.children[i];
-    if (!node) {
-      node = m.tools ? el('details', '', 'activity') : el('div', '', 'entry');
-      if (!m.tools) node.append(el('div', '', `message ${m.role}`), messageActions(m));
-      box.append(node);
+  windowStart = start;
+  const from = Math.floor(start / chunk) * chunk;
+  for (let i = stop - 1; i >= start; i--) {
+    if (visible.has(i)) continue;
+    const m = i < chat.offset ? earlier[i - from] : chat.messages[i - chat.offset];
+    const node = m.tools ? el('details', '', 'activity') : el('div', '', 'entry');
+    node.message = m;
+    if (!m.tools) node.append(el('div', '', `message ${m.role}`), messageActions(m, i));
+    visible.set(i, node);
+    box.insertBefore(node, visible.get(i + 1) || null);
+  }
+  paintMessages();
+  if (follow) thread.scrollTop = thread.scrollHeight;
+  else if (anchor?.isConnected) thread.scrollTop += anchor.getBoundingClientRect().top - y;
+  else if (start && stop < end && box.firstChild)
+    thread.scrollTop = box.children[chunk].offsetTop - box.offsetTop;
+}
+function paintMessages(only) {
+  const busy = turns.has(chat);
+  box.style.paddingTop = `${20 + windowStart * estimate}px`;
+  const below = (lengthOf(chat) - windowStart - visible.size) * estimate;
+  box.style.paddingBottom = below ? `${below}px` : '';
+  for (let node of only ? [only] : visible.values()) {
+    const m = node.message;
+    if (m.tools) {
+      activity(node, m.tools);
+      continue;
     }
-    if (m.tools) return activity(node, m.tools);
     const branch = node.lastChild.querySelector('.branch');
     if (branch) branch.disabled = busy || !chat.session;
     node = node.firstChild;
-    if (node.source === m.text) return;
+    if (node.source === m.text) continue;
     node.source = m.text;
     node.replaceChildren();
     if (m.role === 'assistant') markdown(node, m.text, m.cwd || project.cwd);
@@ -783,10 +1023,28 @@ function render() {
       for (const file of m.files) media.append(preview(file) || el('small', file));
       node.append(media);
     }
-  });
+  }
+}
+function render(streaming = false) {
+  const turn = turns.get(chat), busy = !!turn;
+  if (box.chat !== chat) {
+    follow = true;
+    visible.clear();
+    box.replaceChildren();
+    box.chat = chat;
+    windowStart = chat.offset;
+    mount(windowStart, []);
+  }
+  document.body.classList.toggle('empty', !lengthOf(chat));
+  if (follow || visible.size < windowSize) showWindow(follow ? lengthOf(chat) - windowSize : windowStart);
+  if (streaming) {
+    const last = visible.get(lengthOf(chat) - 1);
+    if (last) paintMessages(last);
+  } else paintMessages();
   $('progress').hidden = !busy;
   turn?.paint();
   $('send').innerHTML = icon(busy ? 'stop' : 'send');
+  $('model').disabled = busy;
   $('send').title = busy ? 'Stop' : 'Send';
   input.disabled = busy || !ready;
   $('send').disabled = !ready || (busy && !turn.session);
@@ -909,6 +1167,18 @@ input.onkeydown = (e) => {
     send();
   }
 };
+// A virtual selection still represents the entire conversation on copy.
+document.addEventListener('copy', async e => {
+  const selection = window.getSelection();
+  if (modal.open || !chat || visible.size === lengthOf(chat) || selection.anchorNode !== box ||
+      selection.focusNode !== box || selection.anchorOffset || selection.focusOffset !== box.childElementCount) return;
+  e.preventDefault();
+  const parts = [];
+  await visitMessages(chat, m => {
+    if (m.role === 'user' || m.role === 'assistant') parts.push(m.text);
+  });
+  await invoke('copy_text', { text: parts.join('\n\n') });
+});
 document.onkeydown = (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !e.altKey && !modal.open) {
     if (e.target.matches('input, textarea, select') && (e.target !== input || input.value)) return;
@@ -960,9 +1230,9 @@ async function send() {
   }
   if (['/model', '/provider'].includes(text)) {
     input.value = '';
-    return settings(true);
+    return settings(true, project, null, chat);
   }
-  if (info && !info.model && !text.startsWith('/')) return settings(!project.home);
+  if (info && (!info.provider || !info.model) && !text.startsWith('/')) return settings(true, project, null, chat);
   if (!chat.title) {
     chat.title = (text || files[0].split('/').pop()).slice(0, 55);
     project.chats.unshift(chat);
@@ -970,6 +1240,7 @@ async function send() {
     sidebar();
     chatRows.get(chat).scrollIntoView({ block: 'nearest' });
   }
+  follow = true;
   const owner = chat, messages = owner.messages;
   messages.push({ role: 'user', text, files, at: Date.now() });
   const prompt = promptText(messages.at(-1));
@@ -981,9 +1252,10 @@ async function send() {
   turns.set(owner, progress);
   delete owner.unread;
   chatStatus(owner);
+  persist(owner);
   render();
   save();
-  let pending, frame;
+  let pending, frame, fullPaint = false;
   const steps = new Map();
   const events = new Channel();
   events.onmessage = (e) => {
@@ -1030,12 +1302,17 @@ async function send() {
         at: Date.now(), role: e.error || e.code ? 'error' : 'command',
         text: e.error || e.output.trim() || 'Done',
       });
+    if (!e.delta) fullPaint = true;
     if (owner === chat && !frame)
       frame = requestAnimationFrame(() => {
         frame = null;
-        if (owner === chat) render();
+        if (owner === chat) render(!fullPaint);
+        fullPaint = false;
       });
-    if (!turns.has(owner)) save();
+    if (!turns.has(owner)) {
+      persist(owner);
+      save();
+    }
   };
   try {
     await invoke('turn', { cwd: progress.cwd, session: owner.session || null, text: prompt, events });
@@ -1043,7 +1320,15 @@ async function send() {
     messages.push({ role: 'error', text: String(e), at: Date.now() });
   } finally {
     progress.stop();
+    await persist(owner).catch(notice);
     turns.delete(owner);
+    if (owner !== chat) releaseHistory(owner);
+    else if (!saving.has(owner) && messages.length > windowSize) {
+      const trim = Math.floor((messages.length - chunk) / chunk) * chunk;
+      loading = null;
+      owner.offset += trim;
+      messages.splice(0, trim);
+    }
     for (const step of steps.values()) finishCall(step);
     if (owner === chat) {
       render();
@@ -1068,28 +1353,37 @@ async function loadPanel(title, request) {
   const data = await request();
   if (modal.open && id === page) return data;
 }
-async function settings(scoped, p = project, selected) {
-  if (branching) return;
+function sessions(p) {
+  return [...p.chats, ...(p.archived || [])].map(c => c.session).filter(Boolean);
+}
+async function settings(scoped, p = project, selected, owner) {
+  if (branching || turns.has(owner)) return;
   const request = scopedRequest(p, scoped);
-  const title = scoped ? `Project · ${p.name}` : 'Settings';
-  const s = await loadPanel(title, request);
+  const title = owner ? 'Chat model' : scoped ? `Project · ${p.name}` : 'Settings';
+  const s = await loadPanel(title, () => request({ session: owner?.session }));
   if (!s) return;
   openPanel(
     title,
     `<p id="scope"></p><label>Provider<select id="provider"></select></label>
     <div id="account" hidden><div class="row"><small id="status"></small><button id="login"></button></div></div>
     <label id="modelField">Model ID<input id="modelId" placeholder="Provider’s exact model ID" list="models"><datalist id="models"></datalist></label>
+    <div id="limits" class="row">
+      <label>Compact at (tokens)<input id="compactAt" inputmode="numeric"></label>
+      <label>Total limit (tokens)<input id="totalLimit" inputmode="numeric"></label>
+    </div>
     <label id="apiKey">API key<input id="key" type="password" autocomplete="off"></label><div class="row" id="actions"><button class="primary" id="apply">Save settings</button></div>`,
   );
-  $('scope').textContent = scoped
+  $('scope').textContent = owner ? 'This chat and future chats in this project' : scoped
     ? s.cwd
     : 'Global defaults';
   const provider = $('provider');
   for (const [k, p] of Object.entries(s.providers)) provider.add(new Option(p.title, k));
-  const current = s.own.provider || (scoped && s.provider);
+  const current = owner ? s.provider : s.own.provider || (scoped && s.provider);
   provider.value = selected || current || 'openrouter';
+  $('compactAt').value = s.limits.compact;
+  $('totalLimit').value = s.limits.limit;
   const model = $('modelId');
-  if (current === provider.value) model.value = s.own.model || (scoped ? s.model : '');
+  if (current === provider.value) model.value = owner ? s.model : s.own.model || (scoped ? s.model : '');
   $('login').onclick = async () => {
     openPanel('Sign in to ChatGPT', `<p id="device">Requesting a device code…</p>
       <button id="browser" class="primary" hidden>Open OpenAI in browser</button>
@@ -1109,19 +1403,19 @@ async function settings(scoped, p = project, selected) {
       if (modal.open && device.isConnected) {
         device.textContent = String(error);
         $('browser').hidden = true;
-        panel.append(button('Back to settings', () => settings(scoped, p, provider.value)));
+        panel.append(button('Back to settings', () => settings(scoped, p, provider.value, owner)));
       }
       return;
     } finally {
       modal.removeEventListener('close', cancel);
     }
-    if (modal.open && device.isConnected) await settings(scoped, p, provider.value);
+    if (modal.open && device.isConnected) await settings(scoped, p, provider.value, owner);
   };
   const hint = async () => {
     const codex = s.providers[provider.value]?.codex;
     $('apiKey').hidden = codex;
     $('account').hidden = !codex;
-    $('modelField').hidden = $('apply').disabled = codex && !s.signedIn;
+    $('limits').hidden = $('modelField').hidden = $('apply').disabled = codex && !s.signedIn;
     $('models').replaceChildren();
     if (codex) {
       $('status').textContent = s.signedIn ? 'Signed in to ChatGPT · All projects' : 'Use your ChatGPT subscription';
@@ -1150,10 +1444,20 @@ async function settings(scoped, p = project, selected) {
   };
   hint();
   async function apply(inherit = false) {
+    for (const item of store.projects) {
+      const legacy = [...item.chats, ...(item.archived || [])].filter(c => c.legacyModel);
+      if (!legacy.length) continue;
+      await scopedRequest(item, true)({ action: 'pin-chats', sessions: legacy.map(c => c.session) });
+      for (const c of legacy) delete c.legacyModel;
+      save();
+    }
+    if (!provider.isConnected || !modal.open) return;
     await request({
-      action: 'settings',
+      action: 'settings', composer: !!owner, session: owner?.session,
+      sessions: owner ? sessions(p) : undefined,
       provider: provider.value,
       model: $('modelId').value,
+      limits: { compact: $('compactAt').value.trim(), limit: $('totalLimit').value.trim() },
       key: $('key').value,
       inherit,
     });
@@ -1164,9 +1468,57 @@ async function settings(scoped, p = project, selected) {
     notice('Saved');
   }
   $('apply').onclick = () => apply();
+  if (owner) return;
   if (scoped) $('actions').prepend(button('Inherit model', () => apply(true)));
   if (scoped) projectTabs(p, 'Model');
   else globalTabs('Model');
+}
+const setupSteps = {
+  install: [
+    ['Downloading uv', 'Fetching and verifying the runtime installer.'],
+    ['Setting up Python 3.13', 'Creating a private environment for A0 Lite.'],
+    ['Installing A0 Lite', 'Downloading the CLI and its dependencies.'],
+    ['Checking the installation', 'Connecting the desktop plugin and testing the CLI.'],
+  ],
+  runtime_update: [
+    ['Checking the runtime', 'Confirming the selected version is still available.'],
+    ['Backing up the runtime', 'Saving a copy in case the update fails.'],
+    ['Updating A0 Lite', 'Installing the new CLI and its dependencies.'],
+    ['Verifying the update', 'Testing the CLI and desktop plugin.'],
+  ],
+  update: [
+    ['Checking the desktop release', 'Confirming the selected version is still available.'],
+    ['Downloading the desktop update', 'Fetching and verifying the release from GitHub.'],
+    ['Applying the update', 'A0 Lite will restart automatically.'],
+  ],
+};
+function setupProgress(container, command) {
+  const steps = setupSteps[command];
+  const progress = new Channel();
+  const status = el('div', '', 'setup-status');
+  status.setAttribute('role', 'status');
+  status.setAttribute('aria-atomic', 'true');
+  const label = el('strong'), count = el('span'), detail = el('small');
+  const line = el('div', '', 'setup-line');
+  line.append(document.querySelector('#progress .pulse').cloneNode(true), label, count);
+  const track = el('div', '', 'setup-track');
+  steps.forEach(() => track.append(el('i')));
+  status.append(line, track, detail);
+  container.replaceChildren(status);
+  function show(step) {
+    track.hidden = false;
+    const [title, description] = steps[step - 1];
+    label.textContent = title;
+    count.textContent = `${step} / ${steps.length}`;
+    detail.textContent = description;
+    [...track.children].forEach((part, i) => part.classList.toggle('filled', i < step));
+  }
+  progress.onmessage = show;
+  if (command === 'install') {
+    label.textContent = 'Checking the local runtime…';
+    track.hidden = true;
+  } else show(1);
+  return progress;
 }
 function runtime() {
   openPanel(
@@ -1208,7 +1560,7 @@ function runtime() {
   async function check(item) {
     item.status.textContent = 'Checking…';
     try {
-      item.target = await invoke(item.command, { target: null });
+      item.target = await invoke(item.command, { target: null, progress: new Channel() });
       item.status.textContent = item.target === null ? 'Local build' : item.target ? `→ ${item.target}` : 'Up to date';
     } catch (error) {
       item.status.textContent = 'Check failed';
@@ -1230,11 +1582,14 @@ function runtime() {
     panel.inert = true;
     $('close').hidden = true;
     modal.oncancel = e => e.preventDefault();
-    update.textContent = 'Updating…';
+    const progressBox = el('div');
+    update.hidden = true;
+    update.after(progressBox);
     try {
       for (const item of pending) {
         item.status.textContent = 'Updating…';
-        await invoke(item.command, { target: item.target });
+        const progress = setupProgress(progressBox, item.command);
+        await invoke(item.command, { target: item.target, progress });
         item.status.textContent = 'Up to date';
         if (item.command === 'runtime_update') {
           await refresh();
@@ -1247,6 +1602,8 @@ function runtime() {
         if (item.status.textContent === 'Updating…') item.status.textContent = 'Update failed';
     } finally {
       for (const item of pending) item.target = null;
+      progressBox.remove();
+      update.hidden = false;
       update.textContent = 'Check for updates';
       panel.inert = false;
       $('close').hidden = false;
@@ -1256,8 +1613,8 @@ function runtime() {
   if (ready) globalTabs('Runtime');
 }
 $('settings').onclick = () => info ? settings(false) : runtime();
-$('model').onclick = () => settings(true);
-async function context(scoped, p = project) {
+$('model').onclick = () => settings(true, project, null, chat);
+async function context(scoped, p = project, restore) {
   const request = scopedRequest(p, scoped);
   const title = scoped ? `Project · ${p.name}` : 'Settings';
   const s = await loadPanel(title, request);
@@ -1270,7 +1627,7 @@ async function context(scoped, p = project) {
   else globalTabs('Context');
   $('scope').textContent = scoped ? 'Project instructions' : 'Global instructions';
   const instructions = $('instructions');
-  instructions.value = s.instructions;
+  instructions.value = restore?.draft ?? s.instructions;
   $('apply').onclick = async () => {
     const id = page;
     await request({ action: 'write', text: instructions.value });
@@ -1320,11 +1677,14 @@ async function context(scoped, p = project) {
           return;
         await request({ action: 'trust', folder, trusted: !trusted });
         await refresh();
-        if (modal.open && instructions.isConnected) await context(scoped, p);
+        if (modal.open && instructions.isConnected) {
+          await context(scoped, p, { draft: instructions.value, scroll: modal.scrollTop });
+        }
       }),
     );
     trust.append(row);
   }
+  trust.open = !!restore;
   if (Object.keys(s.folders).length) $('sources').append(trust);
   for (const [label, items] of [
     ['Skills', s.skills],
@@ -1344,15 +1704,18 @@ async function context(scoped, p = project) {
     }
     panel.append(group);
   }
+  if (restore) modal.scrollTop = restore.scroll;
 }
 $('context').onclick = () => context(true);
 async function boot(repair) {
   ready = false;
-  openPanel(repair ? 'Reinstalling runtime…' : 'Preparing A0 Lite…');
+  openPanel(repair ? 'Reinstalling the runtime' : 'Setting up A0 Lite');
+  const progress = setupProgress(panel, 'install');
   $('close').hidden = true;
   modal.oncancel = (e) => e.preventDefault();
   try {
-    const cwd = await invoke('install', { repair });
+    const cwd = await invoke('install', { repair, progress });
+    if (!appRequest) await migrateHistory();
     appRequest = scopedRequest({ cwd });
     if (!store.projects.length) store.projects.push({ name: 'Home', home: true, cwd, chats: [] });
     const p = store.projects[store.active];
@@ -1360,6 +1723,7 @@ async function boot(repair) {
     modal.close();
     await select(p, p.chats[p.current]);
     await invoke('content_ready', { success: true });
+    if (info && (!info.provider || !info.model) && !modal.open) settings(false);
   } catch (e) {
     await invoke('content_ready', { success: false });
     if (!ready) runtime();

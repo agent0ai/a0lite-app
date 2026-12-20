@@ -26,13 +26,18 @@ function source(path, cwd) {
     return 'preview://localhost' + path.split('/').map(encodeURIComponent).join('/');
 }
 
-export function preview(path, label, cwd) {
+export function preview(path, label, cwd, images) {
   const src = source(path, cwd);
   if (!src) return;
+  const alt = label || (dataImage.test(src) ? 'Image' : path.split('/').pop());
+  if (images) {
+    images.push({ src, alt });
+    return document.createDocumentFragment();
+  }
   const button = document.createElement('button');
   button.className = 'preview';
   const img = add(button, 'img');
-  img.alt = label || (dataImage.test(src) ? 'Image' : path.split('/').pop());
+  img.alt = alt;
   button.title = dataImage.test(src) ? img.alt : path;
   img.referrerPolicy = 'no-referrer';
   img.loading = 'lazy';
@@ -54,25 +59,25 @@ function prose(text) {
 }
 
 // A0 Lite also returns deliverables as absolute paths, often in text fences.
-function renderPaths(parent, text) {
+function renderPaths(parent, text, images) {
   const paths = text.trim().split('\n');
   if (!paths.every(path => path.startsWith('/') && imagePath.test(path))) return false;
   for (const path of paths) {
     const figure = add(parent, 'figure');
-    figure.append(preview(path));
+    figure.append(preview(path, null, null, images));
     add(figure, 'figcaption', path);
   }
   return true;
 }
 
-export function markdown(node, text, cwd) {
+export function markdown(node, text, cwd, images) {
   function render(parent, tokens) {
     for (const t of tokens) {
       switch (t.type) {
         case 'space': break;
         case 'paragraph': {
           const single = t.tokens.length === 1 && t.tokens[0].type === 'codespan';
-          if (!renderPaths(parent, single ? t.tokens[0].text : t.text)) render(add(parent, 'p'), t.tokens);
+          if (!renderPaths(parent, single ? t.tokens[0].text : t.text, images)) render(add(parent, 'p'), t.tokens);
           break;
         }
         case 'heading': render(add(parent, `h${t.depth}`), t.tokens); break;
@@ -107,7 +112,7 @@ export function markdown(node, text, cwd) {
           break;
         }
         case 'code':
-          if (!/^(text|plaintext)?$/.test(t.lang || '') || !renderPaths(parent, t.text)) add(parent, 'pre', t.text);
+          if (!/^(text|plaintext)?$/.test(t.lang || '') || !renderPaths(parent, t.text, images)) add(parent, 'pre', t.text);
           break;
         case 'codespan': add(parent, 'code', t.text); break;
         case 'link': {
@@ -117,13 +122,13 @@ export function markdown(node, text, cwd) {
             a.title = t.href;
             render(a, t.tokens);
           } else {
-            const image = preview(t.href, t.text, cwd);
+            const image = preview(t.href, t.text, cwd, images);
             if (image) parent.append(image);
             else render(parent, t.tokens);
           }
           break;
         }
-        case 'image': parent.append(preview(t.href, t.text, cwd) || t.raw); break;
+        case 'image': parent.append(preview(t.href, t.text, cwd, images) || t.raw); break;
         case 'text':
           if (t.tokens) render(parent, t.tokens);
           else parent.append(prose(t.text));
