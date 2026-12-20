@@ -7,7 +7,6 @@ use std::{
     borrow::Cow,
     fs,
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc,
@@ -61,7 +60,7 @@ impl Assets<Wry> for WebAssets {
 }
 
 fn download(path: &str) -> Reply<Vec<u8>> {
-    let output = Command::new("curl")
+    let output = super::host_command("curl")
         .args([
             "-q",
             "-fsSL",

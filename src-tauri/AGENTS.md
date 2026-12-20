@@ -12,7 +12,7 @@ Cargo package, build script, icons, app config and runtime installer. `.github/`
 - `preview://localhost/` serves percent-encoded local image paths on the blocking pool. Limit to regular files up to 64 MiB with image signatures or SVG roots. Never serve arbitrary files. `open_link` accepts only HTTP(S) URLs and launches the system browser.
 - `login` runs one app-only `app-login` process, streaming device prompts over a channel. `cancel_login` signals stdin; `open_login` opens only the fixed OpenAI device URL.
 
-- Private app data: `agent/` is A0LITE_HOME, `screenshots/` holds pasted PNGs, `runtime` links to the verified installation. Strip inherited session and Python environment overrides. Never reuse system Python.
+- Private app data: `agent/` is A0LITE_HOME, `screenshots/` holds pasted PNGs, `runtime` links to the verified installation. Use `host_command` to exclude AppImage library paths from host subprocesses, including curl. Strip inherited session and Python environment overrides. Never reuse system Python.
 - Only first launch and explicit Reinstall provision a new environment. Test before switching the symlink. Refresh changed active plugin files in place.
 - `runtime_update` checks uv's dry-run plan, rechecks the approved version, upgrades only A0 Lite and required dependencies in the existing env and rolls back on failed verification. Keep uv and Python. `update` stages compatible content or installs a signed new shell and restarts; unsigned builds skip only this component.
 - Reset backs up settings and trust, not chats. Never modify shell startup files.

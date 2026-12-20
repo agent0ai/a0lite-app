@@ -30,8 +30,25 @@ fn data(app: &AppHandle) -> PathBuf {
 fn home(app: &AppHandle) -> PathBuf {
     data(app).join("agent")
 }
-fn run(app: &AppHandle, name: impl AsRef<std::ffi::OsStr>) -> Command {
+fn host_command(name: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(name);
+    // AppRun's bundled libraries (notably libcrypto) can break system curl and CLI tools.
+    if let Some(dir) = env::var_os("APPDIR").filter(|d| !d.is_empty()) {
+        if let Some(paths) = env::var_os("LD_LIBRARY_PATH") {
+            let host = env::split_paths(&paths)
+                .filter(|path| !path.starts_with(&dir) && !path.as_os_str().is_empty());
+            cmd.env_remove("LD_LIBRARY_PATH");
+            if let Ok(paths) = env::join_paths(host) {
+                if !paths.is_empty() {
+                    cmd.env("LD_LIBRARY_PATH", paths);
+                }
+            }
+        }
+    }
+    cmd
+}
+fn run(app: &AppHandle, name: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = host_command(name);
     cmd.env_remove("A0LITE_SESSION")
         .env_remove("A0LITE")
         .env_remove("VIRTUAL_ENV")
@@ -205,7 +222,7 @@ fn open_link(url: String) -> Reply<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Unsupported link".into());
     }
-    Command::new(if cfg!(target_os = "macos") {
+    host_command(if cfg!(target_os = "macos") {
         "/usr/bin/open"
     } else {
         "xdg-open"
