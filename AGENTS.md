@@ -78,21 +78,22 @@ Default section order:
 
 When the user requests a durable behavior change, record it here or in the relevant child AGENTS.md
 
-- Keep replies brief. Linux x86_64 first; macOS next, Windows later. Keep the graphical layer minimal. Reuse A0 Lite, its permissions and its project trust. Don't change or push the CLI repository as part of app work.
-- Desktop data and the Python runtime must be independent of terminal A0 Lite and system Python. Prefer native signed GitHub release updates to executing downloaded UI code.
+- Keep replies brief. Support macOS and Linux on ARM64 and x86-64 only. Keep the graphical layer minimal. Reuse A0 Lite, its permissions and its project trust. Don't change or push the CLI repository as part of app work.
+- Desktop data and the Python runtime must be independent of terminal A0 Lite and system Python. Use only GitHub Releases for desktop distribution. Sign native updates and checksum compatible UI/plugin content.
 
 ## Project
 
-A0 Lite Desktop PoC. Tauri embeds a static web UI and launches the published CLI with the bundled app plugin. No browser server, JS build step or Python prerequisite. Project organization is UI-only. A folder sets CWD, not an access boundary.
+A0 Lite Desktop. Tauri embeds a static web UI and launches the published CLI with the bundled app plugin. No browser server, JS build step or Python prerequisite. Project organization is UI-only. A folder sets CWD, not an access boundary.
 
 ## Verification
 
 - `node --check ui/app.js` and `cargo build --manifest-path src-tauri/Cargo.toml`.
-- Run `smoke.py` with the managed Python and CLI as in README. Test a fresh desktop profile, a two-turn chat including a tool call, restart, clipboard, drag/drop, both themes, repair and reset. Never reset a user's real profile for a test.
+- Run `smoke.py` with the managed Python and CLI as in DEVELOPMENT.md. Test a fresh desktop profile, a two-turn chat including a tool call, restart, clipboard, drag/drop, both themes, repair and reset. Never reset a user's real profile for a test.
 
 ## Child DOX Index
 
 - [ui/AGENTS.md](ui/AGENTS.md): interface, chat history and native events.
-- [src-tauri/AGENTS.md](src-tauri/AGENTS.md): Linux host, runtime, IPC and updater.
+- [src-tauri/AGENTS.md](src-tauri/AGENTS.md): native host, runtime, IPC and updater.
 - [plugin/AGENTS.md](plugin/AGENTS.md): CLI integration and scoped context.
-- Root owns README, smoke.py, .gitignore and .github/workflows/release.yml. GitHub releases are drafts until reviewed and published.
+- [.github/AGENTS.md](.github/AGENTS.md): release automation and README screenshot.
+- Root owns README, DEVELOPMENT.md, LICENSE, smoke.py and .gitignore.

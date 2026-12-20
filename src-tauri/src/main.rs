@@ -1,3 +1,5 @@
+mod content;
+#[cfg(target_os = "linux")]
 use gtk::gio::prelude::FileExt;
 use serde_json::{json, Value};
 use std::{
@@ -80,8 +82,9 @@ fn runtime(app: &AppHandle, folder: &Path, action: &str, version: &str) -> Reply
 }
 
 fn prepare_plugin(app: &AppHandle, folder: &Path, action: &str) -> Reply<()> {
-    fs::write(folder.join("app.py"), PLUGIN).map_err(err)?;
-    fs::write(folder.join("plugin.json"), MANIFEST).map_err(err)?;
+    let (plugin, manifest) = content::plugin(app);
+    fs::write(folder.join("app.py"), plugin).map_err(err)?;
+    fs::write(folder.join("plugin.json"), manifest).map_err(err)?;
     if let Err(error) = runtime(app, folder, action, "") {
         // Never treat a failed plugin refresh as verified on the next launch.
         let _ = fs::remove_file(folder.join("app.py"));
@@ -104,11 +107,9 @@ async fn install(app: AppHandle, repair: bool) -> Reply<String> {
         if !folder.join("env/bin/a0lite").is_file() {
             return Err("Runtime damaged. Reinstall it to continue.".into());
         }
-        if fs::read_to_string(folder.join("app.py")).ok().as_deref() != Some(PLUGIN)
-            || fs::read_to_string(folder.join("plugin.json"))
-                .ok()
-                .as_deref()
-                != Some(MANIFEST)
+        let (plugin, manifest) = content::plugin(&app);
+        if fs::read_to_string(folder.join("app.py")).ok() != Some(plugin)
+            || fs::read_to_string(folder.join("plugin.json")).ok() != Some(manifest)
         {
             prepare_plugin(&app, &folder, "plugin")?;
         }
@@ -204,10 +205,14 @@ fn open_link(url: String) -> Reply<()> {
     if !matches!(url.scheme(), "http" | "https") {
         return Err("Unsupported link".into());
     }
-    Command::new("xdg-open")
-        .arg(url.as_str())
-        .spawn()
-        .map_err(err)?;
+    Command::new(if cfg!(target_os = "macos") {
+        "/usr/bin/open"
+    } else {
+        "xdg-open"
+    })
+    .arg(url.as_str())
+    .spawn()
+    .map_err(err)?;
     Ok(())
 }
 
@@ -282,10 +287,46 @@ async fn stop(app: AppHandle, cwd: String, session: String) -> Reply<()> {
     }
     Ok(())
 }
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn copy_text(text: String) -> Reply<()> {
+    let mut child = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .spawn()
+        .map_err(err)?;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(text.as_bytes())
+        .map_err(err)?;
+    if !child.wait().map_err(err)?.success() {
+        return Err("Could not copy text".into());
+    }
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn paste(app: AppHandle) -> Reply<Value> {
+    let dir = data(&app).join("screenshots");
+    fs::create_dir_all(&dir).map_err(err)?;
+    let file = dir.join(format!("Screenshot-{}.png", stamp()));
+    let output = Command::new("/usr/bin/osascript")
+        .args(["-l", "JavaScript", "-e", include_str!("../paste.js")])
+        .arg(file)
+        .output()
+        .map_err(err)?;
+    if !output.status.success() {
+        return Err("Could not paste clipboard".into());
+    }
+    serde_json::from_slice(&output.stdout).map_err(err)
+}
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn copy_text(text: String) {
     gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
 }
+#[cfg(target_os = "linux")]
 #[tauri::command]
 fn paste(app: AppHandle) -> Reply<Value> {
     let board = gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD);
@@ -334,10 +375,17 @@ async fn runtime_update(app: AppHandle, target: Option<String>) -> Reply<String>
 
 #[tauri::command]
 async fn update(app: AppHandle, target: Option<String>) -> Reply<Option<String>> {
-    let Some(key) = option_env!("A0_UPDATER_PUBLIC_KEY").filter(|k| !k.is_empty()) else {
+    let Some(key) = content::key() else {
         return Ok(None);
     };
-    let updater = app.updater_builder().pubkey(key).build().map_err(err)?;
+    let package = app.state::<std::sync::Arc<content::Content>>();
+    let current = package.version.clone();
+    let updater = app
+        .updater_builder()
+        .pubkey(key)
+        .version_comparator(move |_, release| release.version > current)
+        .build()
+        .map_err(err)?;
     let Some(release) = updater.check().await.map_err(err)? else {
         return Ok(Some(String::new()));
     };
@@ -345,10 +393,15 @@ async fn update(app: AppHandle, target: Option<String>) -> Reply<Option<String>>
         if target != release.version {
             return Err("Desktop release changed. Check again.".into());
         }
-        release
-            .download_and_install(|_, _| {}, || {})
-            .await
-            .map_err(err)?;
+        let next = semver::Version::parse(&target).map_err(err)?;
+        if next.major == package.version.major {
+            content::stage(&package.root, &package.version, &release.raw_json)?;
+        } else {
+            release
+                .download_and_install(|_, _| {}, || {})
+                .await
+                .map_err(err)?;
+        }
         app.restart();
     }
     Ok(Some(release.version))
@@ -400,7 +453,14 @@ fn preview(uri: &tauri::http::Uri) -> Option<tauri::http::Response<Vec<u8>>> {
 }
 
 fn main() {
+    let mut context = tauri::generate_context!();
+    let content = content::load(&mut context);
     tauri::Builder::default()
+        .manage(content)
+        .setup(|app| {
+            content::watch(app.handle());
+            Ok(())
+        })
         .register_asynchronous_uri_scheme_protocol("preview", |_, request, responder| {
             tauri::async_runtime::spawn_blocking(move || {
                 responder.respond(preview(request.uri()).unwrap_or_else(|| {
@@ -415,6 +475,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![
+            content::desktop_version,
+            content::content_ready,
             install,
             reset,
             project,
@@ -429,6 +491,6 @@ fn main() {
             open_login,
             open_link
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("A0 Lite desktop");
 }

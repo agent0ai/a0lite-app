@@ -1179,7 +1179,7 @@ function runtime() {
     <div class="row"><button id="repair">Reinstall runtime</button><button id="reset" class="danger">Reset configuration</button></div>`,
   );
   const desktop = $('desktop'), agent = $('agent'), update = $('update');
-  window.__TAURI__.app.getVersion().then(version => desktop.textContent = `Desktop ${version}`);
+  invoke('desktop_version').then(version => desktop.textContent = `Desktop ${version}`);
   if (info) agent.textContent = `Runtime ${info.version}`;
   update.disabled = !ready;
   function maintenanceBlocked() {
@@ -1359,7 +1359,9 @@ async function boot(repair) {
     ready = true;
     modal.close();
     await select(p, p.chats[p.current]);
+    await invoke('content_ready', { success: true });
   } catch (e) {
+    await invoke('content_ready', { success: false });
     if (!ready) runtime();
     notice(e);
   } finally {

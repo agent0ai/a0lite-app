@@ -19,7 +19,7 @@
   "bundle": {
     "active": true,
     "targets": ["appimage"],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "icon": ["icons/icon.png"]
   },
   "plugins": {

@@ -5,13 +5,20 @@ umask 077
 export UV_PYTHON_INSTALL_DIR="$PWD/python" UV_NO_CONFIG=1 UV_NO_CACHE=1 UV_MANAGED_PYTHON=1
 case "$1" in
   install)
-    case $(uname -m) in
-      x86_64) hash=7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ;;
-      *) echo 'This Linux preview requires x86_64.' >&2; exit 1 ;;
+    case "$(uname -s)-$(uname -m)" in
+      Linux-x86_64) target=x86_64-unknown-linux-gnu; hash=7102a7a85acbd33cd847451ead0b1e955ce28029e17ddb6bcc2bbc35f8fa2595 ;;
+      Linux-aarch64) target=aarch64-unknown-linux-gnu; hash=491d65a789c851fd4c05d7bcd053086bcfd0c949f4bacf80dff267da2d2b16bc ;;
+      Darwin-arm64) target=aarch64-apple-darwin; hash=698daab0890891db80485b6f400c1952b322c651f0a2a0213ce933da91e6a368 ;;
+      Darwin-x86_64) target=x86_64-apple-darwin; hash=6d070845aa31c6733cc1e6e1900ffbbbfbaad6069a5a52a6ce5f745f179c9c3b ;;
+      *) echo 'Unsupported operating system or processor.' >&2; exit 1 ;;
     esac
-    curl -fsSL --retry 2 -o uv.tar.gz https://github.com/astral-sh/uv/releases/download/0.13.14/uv-x86_64-unknown-linux-gnu.tar.gz
-    echo "$hash  uv.tar.gz" | sha256sum -c -
-    tar -xzf uv.tar.gz --strip-components=1 uv-x86_64-unknown-linux-gnu/uv
+    curl -fsSL --retry 2 -o uv.tar.gz "https://github.com/astral-sh/uv/releases/download/0.13.14/uv-$target.tar.gz"
+    if command -v sha256sum >/dev/null; then
+      echo "$hash  uv.tar.gz" | sha256sum -c -
+    else
+      echo "$hash  uv.tar.gz" | shasum -a 256 -c -
+    fi
+    tar -xzf uv.tar.gz --strip-components=1 "uv-$target/uv"
     rm uv.tar.gz
     ./uv venv --python 3.13 env
     ./uv pip install --python env/bin/python "a0lite>=0.16.1"
@@ -24,7 +31,7 @@ case "$1" in
   update)
     # The environment is small. Restore it if installation or verification fails.
     backup=$(mktemp -d .rollback.XXXXXX)
-    cp -a --reflink=auto env "$backup/env" || { rm -rf "$backup"; exit 1; }
+    cp -a env "$backup/env" || { rm -rf "$backup"; exit 1; }
     trap 'rm -rf env; mv "$backup/env" env; rmdir "$backup"' EXIT
     ./uv pip install --python env/bin/python "a0lite==$2"
     ;;
