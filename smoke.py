@@ -20,15 +20,28 @@ with tempfile.TemporaryDirectory() as tmp:
                                          text=True, env=env, cwd=cwd, timeout=15, stderr=subprocess.PIPE)
         return [json.loads(line) for line in output.splitlines()]
 
+    chats = Path(env['A0LITE_HOME']) / 'chats'
+
+    def history_snapshot():
+        return {folder.name: {f.name: f.read_bytes() for f in folder.iterdir()
+                              if f.name in ('meta.json', 'inputs.json', 'scrollback.jsonl', 'messages.jsonl')}
+                for folder in chats.glob('*')}
+
     def state(**request):
-        return run('app-state', **request)[0]
+        if request.get('action') != 'settings':
+            return run('app-state', **request)[0]
+        before = history_snapshot()
+        try:
+            return run('app-state', **request)[0]
+        finally:
+            assert history_snapshot() == before, 'Settings changed saved chats'
 
     initial = state()
     assert initial['plugins']['a0lite/app']['title'] == 'A0 Lite Desktop'
     assert initial['plugins']['a0lite/app']['description'] and initial['extensions']['skills']['description']
     assert initial['providers']['codex']['codex'] and not initial['signedIn']
     commands = {c['names'][0]: c for c in initial['commands']}
-    assert not {'app-state', 'app-login'}.intersection(commands)
+    assert not {'app-state', 'app-login', 'acp', 'pipe', 'exit', 'resume', 'redraw'}.intersection(commands)
     assert commands['info']['description'] and 'shared' in commands['init']['options']
     limits = dict(compact=64000, limit=96000)
     state(action='settings', project=True, composer=True, provider='openrouter', model='first', limits=limits)
@@ -61,11 +74,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'review' not in state(cwd=tmp)['skills']
     start, reply = run('--isolated', 'pipe', command='/model')
     assert 'shared' in reply['output']
-    resumed, reply = run('--isolated', 'resume', start['session'], 'pipe', command='/info')
+    resumed, reply = run('--isolated', '--chat=' + start['session'], 'pipe', command='/info')
     assert start == resumed and str(project) in reply['output']
-    folder = Path(env['A0LITE_HOME']) / 'chats' / start['session']
+    folder = chats / start['session']
     assert folder.is_dir()
-    state(action='settings', project=True, provider='openai', model='new-default', limits=dict(compact='50k', limit='60k'))
+    run('--isolated', '--chat=' + start['session'], 'pipe', command='/title Original')
+    state(action='settings', project=True, provider='openai', model='new-default', key='synthetic', limits=dict(compact='50k', limit='60k'))
     assert state(project=True)['limits'] == dict(compact=50000, limit=60000)
     assert state(**start)['limits'] == limits
     assert state(**start)['model'] == 'shared' and state(**start)['provider'] == 'openrouter'
@@ -77,11 +91,11 @@ with tempfile.TemporaryDirectory() as tmp:
           sessions=[other['session'], empty['session']], limits=dict(compact='40k', limit='80k'), **start)
     assert state(**start)['limits'] == state(project=True)['limits'] == dict(compact=40000, limit=80000)
     assert state(**other)['limits'] == state(cwd=tmp)['limits'] == limits
-    run('--isolated', 'resume', start['session'], 'pipe', command='/context 30k 70k')
+    run('--isolated', '--chat=' + start['session'], 'pipe', command='/context 30k 70k')
     assert state(**start)['limits'] == dict(compact=30000, limit=70000)
     assert state(**start)['model'] == state()['model'] == state(**empty)['model'] == 'chosen'
     assert state(**other)['model'] == state(cwd=tmp)['model'] == 'shared'
-    run('--isolated', 'resume', start['session'], 'pipe', command='/model override')
+    run('--isolated', '--chat=' + start['session'], 'pipe', command='/model override')
     assert state(**start)['model'] == 'override' and state()['model'] == 'chosen'
     state(action='settings', project=True, inherit=True)
     assert state(**start)['provider'] == 'openai' and state(**start)['model'] == 'override'
@@ -102,7 +116,7 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError('Invalid session accepted')
     state(action='delete-chats', sessions=[start['session']])
     assert not folder.exists() and project.is_dir() and state()['model'] == 'shared'
-    assert run('--isolated', 'resume', branch['session'], 'pipe', command='/info')[0] == branch
+    assert run('--isolated', '--chat=' + branch['session'], 'pipe', command='/info')[0] == branch
     def preview():
         return state(action='project-preview')['folders']
 
@@ -123,4 +137,28 @@ with tempfile.TemporaryDirectory() as tmp:
     shared.unlink()
     state(action='trust', folder=path, trusted=True)
     assert path not in dict(preview()) and path + '/AGENTS.md' in state()['context']
-    print('App plugin, scopes, instructions, trust, skill, slash commands, resume, branching and deletion passed.')
+    # Exercise a real exec during a turn without calling a model.
+    extension.write_text("""
+from pathlib import Path
+from core.extensions import before
+from extensions import agent, commands
+
+@before('extensions.agent.work')
+def reload_once(call):
+    marker = Path('reloaded')
+    if not marker.exists():
+        marker.touch()
+        commands.reload('')
+    call.result = None
+    agent.say('Back online')
+""")
+    events = run('--isolated', 'pipe', message='Reload now')
+    assert [e for e in events if 'session' in e] == [events[0]]
+    assert events.count({'assistant': 'Back online'}) == 1 and events[-1] == {'done': True}
+    assert len({e['steering'] for e in events if 'steering' in e}) == 2
+    resumed, reply = run('--isolated', 'resume', events[0]['session'], 'pipe', command='/reload')
+    assert resumed == events[0] and reply['code'] == 0
+    events = run('--isolated', '--chat=' + resumed['session'], 'pipe', command='/continue')
+    assert events[0] == resumed and events[1]['turn'] and events[-1] == {'done': True}
+    assert events.count({'assistant': 'Back online'}) == 1
+    print('App plugin, scopes, instructions, trust, skill, slash commands, resume, reload, branching and deletion passed.')

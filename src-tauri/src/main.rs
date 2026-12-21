@@ -290,7 +290,7 @@ async fn turn(
         let mut cmd = cli(&app, &cwd)?;
         cmd.arg("--isolated");
         if let Some(id) = session {
-            cmd.args(["resume", &id]);
+            cmd.arg(format!("--chat={id}"));
         }
         let mut child = cmd.arg("pipe").spawn().map_err(err)?;
         let slash = text.starts_with('/');
@@ -303,9 +303,9 @@ async fn turn(
         let mut done = false;
         for line in BufReader::new(child.stdout.take().unwrap()).lines() {
             let event: Value = serde_json::from_str(&line.map_err(err)?).map_err(err)?;
-            done |= event.get("done").is_some()
+            done |= event["done"] == true
                 || event.get("error").is_some()
-                || (slash && event.get("code").is_some());
+                || (slash && event.get("output").is_some() && event["turn"] != true);
             if events.send(event).is_err() {
                 let _ = child.kill();
                 break;
@@ -355,18 +355,23 @@ fn copy_text(text: String) -> Reply<()> {
 #[cfg(target_os = "macos")]
 #[tauri::command]
 fn paste(app: AppHandle) -> Reply<Value> {
+    use std::ffi::{c_char, c_void, CStr, CString};
+    extern "C" {
+        fn paste_clipboard(path: *const c_char) -> *mut c_char;
+        fn free(ptr: *mut c_void);
+    }
     let dir = data(&app).join("screenshots");
     fs::create_dir_all(&dir).map_err(err)?;
     let file = dir.join(format!("Screenshot-{}.png", stamp()));
-    let output = Command::new("/usr/bin/osascript")
-        .args(["-l", "JavaScript", "-e", include_str!("../paste.js")])
-        .arg(file)
-        .output()
-        .map_err(err)?;
-    if !output.status.success() {
+    let path = CString::new(file.as_os_str().as_encoded_bytes()).map_err(err)?;
+    let result = unsafe { paste_clipboard(path.as_ptr()) };
+    if result.is_null() {
         return Err("Could not paste clipboard".into());
     }
-    serde_json::from_slice(&output.stdout).map_err(err)
+    // AppKit returns an owned JSON string, independent of the autorelease pool.
+    let clip = serde_json::from_slice(unsafe { CStr::from_ptr(result) }.to_bytes());
+    unsafe { free(result.cast()) };
+    clip.map_err(err)
 }
 #[cfg(target_os = "linux")]
 #[tauri::command]

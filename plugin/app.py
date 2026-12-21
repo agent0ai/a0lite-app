@@ -377,7 +377,7 @@ def inspect(root, uid):
                     for k, module in sorted(sys.modules.items()) if k.startswith("extensions.") and k.count(".") == 1},
         folders={str(d): paths.trust(d) for d in paths.projects()},
         commands=[dict(names=[c.name, *c.aliases], description=c.description, options=c.options)
-                  for c in commands.list_commands().values() if c.name not in {"app-state", "app-login"}],
+                  for c in commands.list_commands().values() if c.name not in {"app-state", "app-login", "acp", "pipe", "exit", "redraw", "resume"}],
     )
 
 

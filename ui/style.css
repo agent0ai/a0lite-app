@@ -47,7 +47,8 @@ body {
   color: var(--fg);
   overflow: hidden;
 }
-.message.user, .message.assistant, input, textarea, #panel pre, #device {
+.message, .message :where(:not(button, button *)),
+input, textarea, #panel pre, #device {
   -webkit-user-select: text;
   user-select: text;
 }
@@ -292,11 +293,11 @@ header {
   color: var(--quiet);
 }
 .user + .message-actions { flex-direction: row-reverse; }
-.message-actions button {
+.message-actions button, .code-block button {
   padding: 5px;
   border-radius: 6px;
 }
-.message-actions svg { width: 14px; height: 14px; }
+.message-actions svg, .code-block svg { width: 14px; height: 14px; }
 .message-actions time {
   margin-inline: 5px;
   font-size: 11px;
@@ -365,7 +366,10 @@ summary {
 .assistant hr { border: 0; border-top: 1px solid var(--border); }
 .assistant .task { list-style: none; }
 .assistant :is(li, blockquote) > * + * { margin-top: 6px; }
-.assistant pre { overflow: auto; white-space: pre; scrollbar-width: thin; }
+.code-block { display: flex; align-items: flex-start; background: var(--side); border-radius: 6px; }
+.code-block pre { flex: 1; min-width: 0; margin: 0; overflow: auto; white-space: pre; scrollbar-width: thin; }
+.code-block button { margin: 6px; color: var(--quiet); }
+.code-block button:hover { color: var(--fg); }
 .table-scroll { overflow: auto; scrollbar-width: thin; }
 .assistant table { border-collapse: collapse; font-size: 14px; min-width: min(100%, 400px); }
 .assistant :is(th,td) { text-align: left; padding: 7px 16px 7px 10px; border-bottom: 1px solid var(--border); overflow-wrap: normal; }

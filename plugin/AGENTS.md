@@ -8,10 +8,11 @@ App-only bundled `a0lite/app` plugin. One concise native-app context section plu
 
 ## Local Contracts
 
+- Require A0 Lite 0.19.0 or newer for chat selection and Pipe reloads. Pipe owns reloads, command dispatch and turn completion. Never rewrite restart arguments or replace its streams. Reissue steering on the resumed turn.
 - During Pipe, issue a per-turn `steering` token. Route `app-state` action `steer` through the live CLI session; add or withdraw waiting messages by ID, emit `joined` on actual echo and leave follow-up turns to the UI. Match steered branch points using the CLI steering prompt.
 - Forward `phase` changes from agent state, tool-call generation and retry hooks during Pipe only. Send labels, not reasoning or partial arguments. Keep Compacting visible during the internal summary call.
 - During Pipe, follow each plain `tool` with `toolStart` (unique step ID, name, task-local arguments). Match `toolEnd` by ID, including status, elapsed seconds and result before model shortening. Never log transcripts.
-- `app-login` adapts Codex's device dialog to JSON label/error lines and stdin cancellation. Keep token writes in the private global root even for isolated turns. `app-state` exposes only sign-in status and model IDs for Codex. Hide both native commands from the slash picker.
+- `app-login` adapts Codex's device dialog to JSON label/error lines and stdin cancellation. Keep token writes in the private global root even for isolated turns. `app-state` exposes only sign-in status and model IDs for Codex. Hide both native commands, nested transports and terminal-only chat controls from the slash picker.
 
 - `app-state` reads one JSON object on stdin, returns JSON. Use A0 Lite discovery for trusted context, skills, providers, plugins and commands. Each command exposes `names` (canonical name then aliases), `description` and `options` for local completion. Never return credential values.
 - `project-preview` returns the canonical working directory and undecided CLI project folders, nearest first. Preview names only; never load untrusted code, settings or file contents. `trust` records the decision only for a CLI-discovered folder.

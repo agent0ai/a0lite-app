@@ -2,6 +2,7 @@
 # Always run in the permanent runtime directory (uv environments cannot move).
 set -eu
 umask 077
+requirement="a0lite>=0.19.0"
 export UV_PYTHON_INSTALL_DIR="$PWD/python" UV_NO_CONFIG=1 UV_NO_CACHE=1 UV_MANAGED_PYTHON=1
 # Keep dry-run JSON on stdout. Otherwise reserve it for numbered setup stages.
 if [ "$1" != check ]; then
@@ -28,23 +29,23 @@ case "$1" in
     echo 2 >&3
     ./uv venv --python 3.13 env
     echo 3 >&3
-    ./uv pip install --python env/bin/python "a0lite>=0.16.1"
+    ./uv pip install --python env/bin/python "$requirement"
     ;;
   check)
     current=$(env/bin/python -c 'from importlib.metadata import version; print(version("a0lite"))')
     exec ./uv pip install --python env/bin/python --dry-run --output-format json \
       --upgrade-package a0lite "a0lite>=$current"
     ;;
-  update)
+  plugin|update)
     # The environment is small. Restore it if installation or verification fails.
     echo 2 >&3
     backup=$(mktemp -d .rollback.XXXXXX)
     cp -a env "$backup/env" || { rm -rf "$backup"; exit 1; }
     trap 'rm -rf env; mv "$backup/env" env; rmdir "$backup"' EXIT
     echo 3 >&3
-    ./uv pip install --python env/bin/python "a0lite==$2"
+    if [ "$1" = update ]; then requirement="a0lite==$2"; fi
+    ./uv pip install --python env/bin/python "$requirement"
     ;;
-  plugin) ;;
   *) exit 2 ;;
 esac
 echo 4 >&3
@@ -56,7 +57,7 @@ export A0LITE_HOME="$PWD/check"
 env/bin/a0lite pipe --check | grep -Fx 'a0lite pipe 1'
 echo '{}' | env/bin/a0lite app-state >/dev/null
 rm -rf "$PWD/check"
-if [ "$1" = update ]; then
+if [ "$1" != install ]; then
   trap - EXIT
   rm -rf "$backup"
 fi

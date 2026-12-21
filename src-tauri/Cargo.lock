@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "a0lite-app"
-version = "4.0.0"
+version = "5.0.0"
 dependencies = [
  "base64 0.23.1",
  "cc",

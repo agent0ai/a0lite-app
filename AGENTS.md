@@ -88,7 +88,7 @@ A0 Lite Desktop. Tauri embeds a static web UI and launches the published CLI wit
 ## Verification
 
 - `node --check ui/app.js` and `cargo build --manifest-path src-tauri/Cargo.toml`.
-- Run `smoke.py` with the managed Python and CLI as in DEVELOPMENT.md. Test a fresh desktop profile, a two-turn chat including a tool call, restart, clipboard, drag/drop, both themes, repair and reset. Never reset a user's real profile for a test.
+- Run `smoke.py` with the managed Python and CLI as in DEVELOPMENT.md. Settings writes must leave the set of saved chats, metadata and history unchanged. Test a fresh desktop profile, a two-turn chat including a tool call, restart, clipboard, drag/drop, both themes, repair and reset. Never reset a user's real profile for a test.
 
 ## Child DOX Index
 

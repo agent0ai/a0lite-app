@@ -283,6 +283,9 @@ function syncSidebar() {
   save();
   sidebar();
 }
+// Untitled chats share one composer across all projects, not a session or CWD.
+const newChatDraft = {};
+const draftKey = c => c.title ? c : newChatDraft;
 let selecting = 0;
 async function select(p, c = { messages: [], offset: 0 }, keepDraft = false) {
   if (branching) return;
@@ -294,9 +297,11 @@ async function select(p, c = { messages: [], offset: 0 }, keepDraft = false) {
     c.offset = last?.key[1] || 0;
   }
   if (chat && chat !== c) releaseHistory(chat);
-  if (chat?.title) drafts.set(chat, { text: input.value, files, height: input.style.height });
+  if (chat) drafts.set(draftKey(chat), { text: input.value, files, height: input.style.height });
   if (!keepDraft) {
-    const draft = drafts.get(c);
+    const key = draftKey(c);
+    const draft = drafts.get(key);
+    drafts.delete(key);
     input.value = draft?.text || '';
     input.style.height = draft?.height || '';
     files = draft?.files || [];
@@ -1114,6 +1119,16 @@ async function branchChat(m, index) {
 const clock = new Intl.DateTimeFormat(undefined, { timeStyle: 'short' });
 const calendar = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'full', timeStyle: 'medium' });
+function copyButton(label, getText) {
+  const b = button('', async () => {
+    await invoke('copy_text', { text: getText() });
+    b.innerHTML = icon('check');
+    setTimeout(() => { b.innerHTML = icon('copy'); }, 1400);
+  }, '', 'copy');
+  b.title = label;
+  b.setAttribute('aria-label', label);
+  return b;
+}
 function messageActions(m, index) {
   const row = el('div', '', 'message-actions');
   function action(name, glyph, click) {
@@ -1123,12 +1138,8 @@ function messageActions(m, index) {
     row.append(b);
     return b;
   }
-  const copy = action('Copy message', 'copy', async () => {
-    const text = m.role === 'user' ? [m.text, ...(m.files || [])].filter(Boolean).join('\n') : plainOutput(m.text);
-    await invoke('copy_text', { text });
-    copy.innerHTML = icon('check');
-    setTimeout(() => { copy.innerHTML = icon('copy'); }, 1400);
-  });
+  row.append(copyButton('Copy message', () => m.role === 'user'
+    ? [m.text, ...(m.files || [])].filter(Boolean).join('\n') : plainOutput(m.text)));
   if (m.role === 'assistant' || (m.role === 'user' && !m.text.startsWith('/')))
     action('Branch in new chat', 'branch', () => branchChat(m, index)).className = 'branch';
   if (m.at) {
@@ -1220,8 +1231,14 @@ function paintMessages(only) {
     if (node.source === m.text) continue;
     node.source = m.text;
     node.replaceChildren();
-    if (m.role === 'assistant') markdown(node, m.text, m.cwd || project.cwd, null, located.get(chat));
-    else node.textContent = m.role === 'user' ? m.text : plainOutput(m.text);
+    if (m.role === 'assistant') {
+      markdown(node, m.text, m.cwd || project.cwd, null, located.get(chat));
+      for (const pre of node.querySelectorAll('pre')) {
+        const block = el('div', '', 'code-block');
+        pre.replaceWith(block);
+        block.append(pre, copyButton('Copy code', () => pre.textContent));
+      }
+    } else node.textContent = m.role === 'user' ? m.text : plainOutput(m.text);
     if (m.files?.length) {
       const media = el('div', '', 'media');
       for (const file of m.files) media.append(attachment(file, null, null, located.get(chat)));
@@ -1408,15 +1425,20 @@ webview.getCurrentWebview().onDragDropEvent(({ payload }) => {
   document.body.classList.toggle('drop', ['enter', 'over'].includes(payload.type));
   if (payload.type === 'drop' && !modal.open) attachments(payload.paths);
 });
-input.onpaste = async (e) => {
+async function paste(e) {
+  if (modal.open || !chat || !ready || e.defaultPrevented) return;
   e.preventDefault();
+  input.focus();
+  const owner = chat;
   const clip = await invoke('paste');
+  if (chat !== owner) return;
   if (clip.files) attachments(clip.files);
-  else {
+  else if (clip.text) {
     input.setRangeText(clip.text, input.selectionStart, input.selectionEnd, 'end');
     input.oninput();
-  }
-};
+  } else notice('No image, file or text on the clipboard');
+}
+document.addEventListener('paste', paste);
 const commands = $('commands');
 let picked = -1;
 function hideCommands() {
@@ -1519,10 +1541,13 @@ document.addEventListener('copy', async e => {
   const parts = [];
   await visitMessages(chat, m => {
     if (m.role === 'user' || m.role === 'assistant') parts.push(m.text);
+    else if (m.role === 'error' || m.role === 'command') parts.push(plainOutput(m.text));
   });
   await invoke('copy_text', { text: parts.join('\n\n') });
 });
 document.onkeydown = (e) => {
+  // WebKit can skip the textarea paste event for an image-only clipboard.
+  if (e.metaKey && !e.shiftKey && !e.altKey && !e.ctrlKey && e.key === 'v') return paste(e);
   if ((e.ctrlKey || e.metaKey) && e.key === 'a' && !e.altKey && !modal.open) {
     if (e.target.matches('input, textarea, select') && (e.target !== input || input.value)) return;
     e.preventDefault();
@@ -1686,11 +1711,8 @@ async function send() {
   }
   hideCommands();
   if (text === '/new' || text === '/clear') {
+    clearComposer();
     return select(project);
-  }
-  if (['/model', '/provider'].includes(text)) {
-    input.value = '';
-    return settings(true, project, null, chat);
   }
   if (info && (!info.provider || !info.model) && !text.startsWith('/')) return settings(true, project, null, chat);
   if (!chat.title) {
@@ -1738,7 +1760,7 @@ async function runTurn(owner, cwd, { text, files }) {
         messages.push({ role: 'user', text, files, steered: true, at: Date.now() });
       }
     }
-    if (e.done || (e.code === 0 && e.output !== undefined)) success = true;
+    if (e.done || (e.code === 0 && e.output !== undefined && !e.turn)) success = true;
     if (e.phase) progress.state(e.phase);
     if (e.delta || e.assistant) {
       if (!pending && e.delta) progress.state('Writing');
@@ -1775,10 +1797,10 @@ async function runTurn(owner, cwd, { text, files }) {
     }
     progress.partial = pending;
     if (e.error === 'Interrupted') interrupted = true;
-    else if (e.output !== undefined || e.error)
+    else if (e.output?.trim() || e.error || e.code)
       messages.push({
         at: Date.now(), role: e.error || e.code ? 'error' : 'command',
-        text: e.error || e.output.trim() || 'Done',
+        text: e.error || e.output?.trim() || `Command failed (${e.code})`,
       });
     if (!e.delta) fullPaint = true;
     if (owner === chat && !frame)
