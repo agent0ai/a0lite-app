@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 
 
@@ -142,6 +143,9 @@ with tempfile.TemporaryDirectory() as tmp:
     shared.unlink()
     decide(preview(), [path])
     assert path + '/AGENTS.md' in state()['context']
+    for form in ('NFC', 'NFD'):
+        name = unicodedata.normalize(form, path + '/AGENTS.md')
+        assert state(action='read', file=name)['text'] == 'Shared instructions'
     parent = project.parent / 'AGENTS.md'
     parent.write_text('Parent instructions')
     above = str(parent.parent.resolve())
@@ -155,6 +159,12 @@ with tempfile.TemporaryDirectory() as tmp:
         raise AssertionError('Stale trust choices accepted')
     decide(preview(), [above])
     assert str(parent.resolve()) in state()['context'] and path + '/AGENTS.md' not in state()['context']
+    try:
+        state(action='read', file=name)
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError('Read instructions after trust was revoked')
     extra = project.parent / '.a0lite/AGENTS.md'
     extra.parent.mkdir(exist_ok=True)
     extra.write_text('Later instructions')

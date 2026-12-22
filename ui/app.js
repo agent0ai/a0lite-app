@@ -327,6 +327,22 @@ const menu = el('div', '', 'sidebar-menu');
 menu.tabIndex = -1;
 document.querySelector('aside').oncontextmenu = e => sidebarMenu(e);
 document.addEventListener('contextmenu', e => e.preventDefault(), true);
+$('folder').oncontextmenu = e => {
+  if (!project || branching) return;
+  menu.replaceChildren();
+  projectActions(project);
+  showMenu(e);
+};
+function projectActions(p) {
+  menu.append(
+    button('New chat', () => select(p), '', 'edit'),
+    button('Open folder', () => invoke('open_file', { source: p.cwd, reveal: false }), '', 'folder'),
+    button('Edit project', () => editProject(p), '', 'settings'),
+    button('Context', () => context(true, p), '', 'layers'),
+  );
+  if (!p.home && !p.chats.some(item => turns.has(item)))
+    menu.append(button('Delete project', () => removeItem(p), 'danger', 'trash'));
+}
 function sidebarMenu(e, p, c) {
   if (branching) return;
   menu.replaceChildren();
@@ -339,15 +355,7 @@ function sidebarMenu(e, p, c) {
       button('Archive', () => archiveChat(p, c), '', 'archive'),
       button('Delete', () => removeItem(p, c), 'danger', 'trash'),
     );
-  } else if (p) {
-    menu.append(
-      button('New chat', () => select(p), '', 'edit'),
-      button('Edit project', () => editProject(p), '', 'settings'),
-      button('Context', () => context(true, p), '', 'layers'),
-    );
-    if (!p.home && !p.chats.some(item => turns.has(item)))
-      menu.append(button('Delete project', () => removeItem(p), 'danger', 'trash'));
-  }
+  } else if (p) projectActions(p);
   if (p) menu.append(el('hr'));
   const light = localStorage.theme === 'light';
   menu.append(
@@ -2234,14 +2242,15 @@ async function context(scoped, p = project, restore) {
       button(
         title,
         async () => {
-          const { text } = await request({ action: 'read', file });
-          if (!modal.open || !instructions.isConnected) return;
+          const restore = { draft: instructions.value, scroll: modal.scrollTop };
           openPanel('Imported instructions');
-          panel.append(
-            el('small', file),
-            el('pre', text),
-            button('Back', () => context(scoped, p)),
-          );
+          const content = el('pre', 'Loading…');
+          panel.append(el('small', file), content, button('Back', () => context(scoped, p, restore)));
+          try {
+            content.textContent = (await request({ action: 'read', file })).text;
+          } catch (error) {
+            content.textContent = `Could not open instructions.\n${String(error).trim().split('\n').pop()}`;
+          }
         },
         'wide',
       ),

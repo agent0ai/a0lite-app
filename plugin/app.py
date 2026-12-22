@@ -7,6 +7,7 @@ import os
 import re
 import shutil
 import sys
+from unicodedata import normalize
 from contextvars import ContextVar
 from pathlib import Path
 from uuid import uuid4
@@ -480,10 +481,12 @@ async def state(args):
                 raise ValueError("Skills are read-only")
             config.write(root / "AGENTS.md", data["text"])
         case "read":
-            file = Path(data["file"])
-            if file not in context.files():
-                raise ValueError("Not an active instruction file")
-            return print(json.dumps({"text": file.read_text()}))
+            # Webviews and filesystems can spell accented characters differently.
+            name = normalize("NFC", data["file"])
+            file = next((f for f in context.files() if normalize("NFC", str(f)) == name), None)
+            if not file:
+                raise ValueError("This instruction file is no longer active. Go back to refresh the list.")
+            return print(json.dumps({"text": file.read_text(encoding="utf-8-sig")}))
         case "project-preview" | "trust":
             projects = paths.projects()
             folders = [dict(path=str(d), trusted=paths.trust(d), groups=trust_preview(d)) for d in projects]
