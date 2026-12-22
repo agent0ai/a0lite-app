@@ -253,6 +253,8 @@ main {
   flex-direction: column;
   position: relative;
 }
+header #untrusted { margin-left: auto; }
+header #untrusted:not([hidden]) + #context { margin-left: 0; }
 header {
   height: 58px;
   flex: none;
@@ -841,6 +843,10 @@ small {
 .archived-chat > span { flex: 1; }
 #panel .archived-chat button { border: 0; }
 #sources { margin-bottom: 14px; }
+dialog:has(.trust-actions) { overflow-y: auto; }
+.trust-actions { flex-wrap: wrap; }
+.trust-actions > button:first-child { margin-right: auto; }
+.trust-actions > button:last-child { margin-left: 0; }
 .trust-path {
   display: flex;
   align-items: center;
@@ -848,7 +854,8 @@ small {
   color: var(--dim);
   font-size: 13px;
 }
-.trust-path svg { color: var(--accent); }
+#panel .trust-path input[type=checkbox] { width: 17px; height: 17px; flex: none; margin: 0; }
+.trust-path small { margin-left: auto; }
 .trust-preview {
   display: grid;
   grid-template-columns: auto 1fr;
@@ -863,7 +870,6 @@ small {
 }
 .trust-preview dt { color: var(--quiet); }
 .trust-preview dd { margin: 0; white-space: pre-line; }
-#panel .trust-preview + p { margin: 16px 0 22px; }
 #panel details { margin: 0; }
 #panel summary { width: 100%; padding: 8px 4px; }
 .inventory > div { padding: 6px 8px 8px 21px; }

@@ -8,7 +8,7 @@ cargo run --locked --manifest-path src-tauri/Cargo.toml
 
 First launch downloads checksum-pinned uv, its own managed Python 3.13 and the latest compatible A0 Lite from PyPI. No system Python, Node or terminal A0 Lite installation is required. Choose defaults in Settings → Model. For OpenAI Codex, select **Sign in with ChatGPT**, open OpenAI in the browser, enter the device code and approve. Return to the app to choose a model and save. No API key is needed. This login is shared across desktop projects, separate from terminal A0 Lite.
 
-When adding or changing a working folder, review any detected instructions, skills, settings or code in it and its parent folders. Choose **Trust folder** or **Continue without trust** for each new source. Change a decision under **Context → Folder trust**. Trust controls project-provided context and code, not the agent’s file permissions.
+When adding or changing a working folder, review undecided sources together with the other detected folders. Check only folders you trust, including future additions there. A newly relevant parent needs its own decision. Use **Untrusted** beside **Context** or review folder trust in Context. Changes apply to the next turn. Trust controls project-provided context and code, not the agent’s file permissions.
 
 Right-click a project to edit it, open Context or delete it. General, Model and Context share one project dialog. The chat header opens Context directly. Deleting a project permanently deletes its active and archived chats, not project files or settings. Global instructions are under Settings → Context. In either Context tab, edit personal `AGENTS.md` or expand Skills, Plugins and Extensions to view their names and descriptions. These lists are read-only.
 

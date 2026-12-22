@@ -6,6 +6,7 @@ const {
 } = window.__TAURI__;
 const $ = (id) => document.getElementById(id);
 const icons = {
+  info: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.5',
   download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   copy: 'M8 8h13v13H8zM15 5V3H3v12h2',
   check: 'M4 13l5 5L20 6',
@@ -102,6 +103,7 @@ async function refresh() {
   const data = await scopedRequest(current, true)({ session: chat.session });
   if (id !== refreshing || current !== project || cwd !== current.cwd) return;
   info = data;
+  showTrust(data.folders);
   if (document.activeElement === input) suggestCommands();
   $('model').innerHTML = icon('model');
   const label = [info.provider, info.model || 'Choose model'].filter(Boolean).join(' · ');
@@ -310,6 +312,7 @@ async function select(p, c = { messages: [], offset: 0 }, keepDraft = false) {
   project = p;
   chat = c;
   info = null;
+  $('untrusted').hidden = true;
   $('model').textContent = '';
   hideCommands();
   syncSidebar();
@@ -545,37 +548,69 @@ function projectTabs(p, current) {
 function globalTabs(current) {
   tabs({ Model: () => settings(false), Context: () => context(false), Runtime: runtime }, current);
 }
-function askTrust(cwd, folder, groups) {
-  openPanel(folder === cwd ? 'Trust this folder?' : 'Trust this parent folder?',
-    `<div class="trust-path"></div><dl class="trust-preview"></dl>
-    <p>Instructions and skills can guide the agent. Extensions and plugins can run code. Only trust folders from sources you know.</p>`);
-  const path = panel.querySelector('.trust-path');
-  path.innerHTML = icon('folder');
-  path.append(el('span', folder));
-  const list = panel.querySelector('dl');
-  for (const [label, items] of Object.entries(groups)) {
-    list.append(el('dt', label), el('dd', items.join('\n')));
-  }
+function showTrust(folders) {
+  $('untrusted').hidden = Object.values(folders).every(Boolean);
+}
+function askTrust({ cwd, folders, snapshot }, back) {
+  openPanel('Folder trust', `<p>Only trust folders you know. Instructions and skills guide the agent. Extensions and plugins can run code. Trust includes future files in each checked folder, not its subfolders. Changes apply on the next turn.</p>`);
+  const checks = folders.map(({ path: folder, trusted, groups }) => {
+    const path = el('label', '', 'trust-path');
+    const check = el('input');
+    check.type = 'checkbox';
+    check.checked = true;
+    path.append(check, el('strong', folder), el('small', trusted === null ? 'Undecided' : trusted ? 'Trusted' : 'Declined'));
+    const list = el('dl', '', 'trust-preview');
+    for (const [label, items] of Object.entries(groups)) {
+      list.append(el('dt', label), el('dd', items.join('\n')));
+    }
+    panel.append(path);
+    if (list.childElementCount) panel.append(list);
+    return check;
+  });
   return new Promise(resolve => {
     const cancel = () => resolve(false);
     modal.addEventListener('close', cancel, { once: true });
     const row = el('div', '', 'row');
-    const choose = async trusted => {
-      row.inert = true;
+    const submit = async all => {
+      panel.inert = true;
       try {
-        await invoke('project', { cwd, request: { action: 'trust', folder, trusted } });
+        const choices = checks.map(check => all || check.checked);
+        await invoke('project', { cwd, request: { action: 'trust', snapshot, choices } });
         modal.removeEventListener('close', cancel);
         resolve(modal.open && row.isConnected);
       } finally {
-        row.inert = false;
+        panel.inert = false;
       }
     };
-    const skip = button('Continue without trust', () => choose(false));
-    row.append(skip, button('Trust folder', () => choose(true), 'primary'));
+    const apply = button('', () => submit(false));
+    const update = () => {
+      apply.textContent = checks.some(check => check.checked) ? 'Trust selected' : 'Continue without trust';
+    };
+    for (const check of checks) check.onchange = update;
+    update();
+    const cancelButton = button('Cancel', () => {
+      if (!back) return modal.close();
+      modal.removeEventListener('close', cancel);
+      cancel();
+      return back();
+    });
+    row.classList.add('trust-actions');
+    row.append(cancelButton, apply, button('Trust all', () => submit(true), 'primary'));
     panel.append(row);
-    skip.focus({ preventScroll: true });
+    $('close').focus({ preventScroll: true });
+    modal.scrollTop = 0;
   });
 }
+async function reviewTrust(p, back) {
+  const preview = await loadPanel('Folder trust', () => scopedRequest(p, true)({ action: 'project-preview' }));
+  if (!preview) return;
+  if (p === project) showTrust(preview.folders.map(f => f.trusted));
+  if (preview.folders.length && !(await askTrust(preview, back))) return;
+  if (back) await back();
+  else modal.close();
+  await refresh();
+}
+$('untrusted').onclick = () => reviewTrust(project);
 function editProject(p) {
   if (branching) return;
   openPanel(
@@ -609,13 +644,10 @@ function editProject(p) {
       cwd = $('cwd').value.trim();
     if (!name || !cwd.startsWith('/')) return notice('Enter a name and absolute folder path.');
     const saveButton = $('save');
-    const { cwd: real, folders } = await invoke('project', { cwd, request: { action: 'project-preview' } });
+    const preview = await invoke('project', { cwd, request: { action: 'project-preview' } });
     if (!modal.open || !saveButton.isConnected) return;
-    if (p?.cwd !== real) {
-      for (const [folder, groups] of folders) {
-        if (!(await askTrust(real, folder, groups))) return;
-      }
-    }
+    const real = preview.cwd;
+    if (p?.cwd !== real && preview.folders.some(f => f.trusted === null) && !(await askTrust(preview))) return;
     modal.close();
     if (!p) {
       const created = { name, color, cwd: real, chats: [] };
@@ -1313,6 +1345,7 @@ async function checkFiles() {
 window.addEventListener('focus', () => {
   collectAssets($('files'));
   collectAssets(box);
+  if (ready && info && !modal.open) refresh();
 });
 async function locate({ original, source }, draft = false, directory = false) {
   const current = chat;
@@ -1847,7 +1880,7 @@ async function runTurn(owner, cwd, { text, files }) {
       owner.unread = messages.at(-1)?.role === 'error' ? 'failed' : 'ready';
     chatStatus(owner);
     save();
-    if (owner === chat && text.startsWith('/')) await refresh();
+    if (project.cwd === cwd) await refresh();
   }
 }
 function tabs(entries, current) {
@@ -2177,7 +2210,9 @@ async function context(scoped, p = project, restore) {
   );
   if (scoped) projectTabs(p, 'Context');
   else globalTabs('Context');
-  $('scope').textContent = scoped ? 'Project instructions' : 'Global instructions';
+  if (p === project) showTrust(s.folders);
+  $('scope').textContent = scoped ? 'Personal instructions for this project' : 'Global instructions';
+  $('scope').after(el('small', `${s.root}/AGENTS.md · Only for you. Project files are edited separately.`));
   const instructions = $('instructions');
   instructions.value = restore?.draft ?? s.instructions;
   $('apply').onclick = async () => {
@@ -2193,7 +2228,7 @@ async function context(scoped, p = project, restore) {
       file === s.globalRoot + '/AGENTS.md'
         ? 'Global instructions'
         : file === s.root + '/AGENTS.md'
-          ? 'Project instructions'
+          ? 'Personal project instructions'
           : file;
     $('sources').append(
       button(
@@ -2213,31 +2248,15 @@ async function context(scoped, p = project, restore) {
     );
   }
   if (!s.context.length) $('sources').append(el('small', 'No instructions imported.'));
-  const trust = el('details');
-  trust.append(el('summary', 'Folder trust · ' + Object.keys(s.folders).length));
-  for (const [folder, trusted] of Object.entries(s.folders)) {
-    const row = el('div', '', 'row');
-    row.append(
-      el('small', folder),
-      button(trusted ? 'Revoke trust' : 'Trust folder', async () => {
-        if (
-          !trusted &&
-          !(await dialog.confirm(
-            `Trust ${folder}? Its .a0lite can run code and its instructions and skills will guide the agent.`,
-          ))
-        )
-          return;
-        await request({ action: 'trust', folder, trusted: !trusted });
-        await refresh();
-        if (modal.open && instructions.isConnected) {
-          await context(scoped, p, { draft: instructions.value, scroll: modal.scrollTop });
-        }
-      }),
-    );
-    trust.append(row);
+  if (Object.keys(s.folders).length) {
+    const skipped = Object.values(s.folders).filter(value => !value).length;
+    const review = button(skipped ? `Not used: ${skipped} untrusted folder${skipped === 1 ? '' : 's'} · Review trust` : 'Review folder trust',
+      () => {
+        const restore = { draft: instructions.value, scroll: modal.scrollTop };
+        return reviewTrust(p, () => context(scoped, p, restore));
+      }, skipped ? 'danger wide' : 'wide', 'info');
+    $('sources').prepend(review);
   }
-  trust.open = !!restore;
-  if (Object.keys(s.folders).length) $('sources').append(trust);
   for (const [label, items] of [
     ['Skills', s.skills],
     ['Plugins', s.plugins],

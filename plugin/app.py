@@ -1,6 +1,7 @@
 """A0 Lite's native host. Keep discovery and config semantics in the CLI."""
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -352,6 +353,11 @@ def trust_preview(folder):
     return {name: items for name, items in groups.items() if items}
 
 
+def trust_snapshot(folders):
+    # Bind choices to exact CLI paths and decisions without round-tripping Unicode paths through WebKit.
+    return hashlib.sha256(json.dumps(folders).encode()).hexdigest()
+
+
 def inspect(root, uid):
     instructions = root / "AGENTS.md"
     settings = config.load()
@@ -478,15 +484,19 @@ async def state(args):
             if file not in context.files():
                 raise ValueError("Not an active instruction file")
             return print(json.dumps({"text": file.read_text()}))
-        case "project-preview":
-            folders = [(str(d), items) for d in paths.projects()
-                       if paths.trust(d) is None and (items := trust_preview(d))]
-            return print(json.dumps({"cwd": str(Path.cwd()), "folders": folders}))
-        case "trust":
-            folder = Path(data["folder"])
-            if folder not in paths.projects():
-                raise ValueError("Unknown folder")
-            paths.set_trust(folder, data["trusted"])
+        case "project-preview" | "trust":
+            projects = paths.projects()
+            folders = [dict(path=str(d), trusted=paths.trust(d), groups=trust_preview(d)) for d in projects]
+            snapshot = trust_snapshot(folders)
+            if data["action"] == "project-preview":
+                return print(json.dumps(dict(cwd=str(Path.cwd()), folders=folders, snapshot=snapshot)))
+            choices = data["choices"]
+            if (data["snapshot"] != snapshot or not isinstance(choices, list) or len(choices) != len(projects)
+                    or not all(isinstance(choice, bool) for choice in choices)):
+                raise ValueError("Folder trust changed. Review the folders again.")
+            for folder, choice in zip(projects, choices):
+                if paths.trust(folder) is not choice:
+                    paths.set_trust(folder, choice)
         case _:
             return print(json.dumps(inspect(root, data.get("session"))))
     print("{}")

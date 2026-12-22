@@ -10,7 +10,7 @@ from pathlib import Path
 
 cli = Path(sys.argv[1]).absolute()
 with tempfile.TemporaryDirectory() as tmp:
-    project = Path(tmp) / 'Project with spaces'
+    project = Path(tmp) / 'Projekt s mezerami a diakritikou Žluťoučký'
     project.mkdir()
     env = dict(os.environ, HOME=tmp, A0LITE_HOME=tmp + '/agent')
     env.pop('A0LITE_SESSION', None)
@@ -118,10 +118,13 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not folder.exists() and project.is_dir() and state()['model'] == 'shared'
     assert run('--isolated', '--chat=' + branch['session'], 'pipe', command='/info')[0] == branch
     def preview():
-        return state(action='project-preview')['folders']
+        return state(action='project-preview')
+
+    def decide(view, selected):
+        state(action='trust', snapshot=view['snapshot'], choices=[d['path'] in selected for d in view['folders']])
 
     path = str(project.resolve())
-    assert path not in dict(preview())
+    assert not any(d['path'] == path for d in preview()['folders'])
     (project / 'AGENTS.md').write_text('Shared instructions')
     extension = project / '.a0lite/extensions/example.py'
     extension.parent.mkdir(parents=True)
@@ -129,14 +132,34 @@ with tempfile.TemporaryDirectory() as tmp:
     shared = project / '.agents/skills/design/SKILL.md'
     shared.parent.mkdir(parents=True)
     shared.touch()
-    assert preview()[0] == [path, {'Instructions': ['AGENTS.md'], 'Extensions': ['example.py'],
-                                  'Skills': ['.agents/skills/design']}]
-    state(action='trust', folder=path, trusted=False)
-    assert path not in dict(preview()) and not state()['folders'][path]
+    view = preview()
+    assert view['folders'][0]['groups'] == {'Instructions': ['AGENTS.md'], 'Extensions': ['example.py'],
+                                 'Skills': ['.agents/skills/design']}
+    assert view['folders'][0]['path'] == path and view['folders'][0]['trusted'] is None
+    decide(view, [])
+    assert preview()['folders'][0]['trusted'] is False and path + '/AGENTS.md' not in state()['context']
     extension.unlink()
     shared.unlink()
-    state(action='trust', folder=path, trusted=True)
-    assert path not in dict(preview()) and path + '/AGENTS.md' in state()['context']
+    decide(preview(), [path])
+    assert path + '/AGENTS.md' in state()['context']
+    parent = project.parent / 'AGENTS.md'
+    parent.write_text('Parent instructions')
+    above = str(parent.parent.resolve())
+    assert preview()['folders'][1]['path'] == above and preview()['folders'][1]['trusted'] is None
+    assert str(parent.resolve()) not in state()['context']
+    try:
+        decide(view, [path])
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError('Stale trust choices accepted')
+    decide(preview(), [above])
+    assert str(parent.resolve()) in state()['context'] and path + '/AGENTS.md' not in state()['context']
+    extra = project.parent / '.a0lite/AGENTS.md'
+    extra.parent.mkdir(exist_ok=True)
+    extra.write_text('Later instructions')
+    assert str(extra.resolve()) in state()['context']
+    decide(preview(), [path])
     # Exercise a real exec during a turn without calling a model.
     extension.write_text("""
 from pathlib import Path
