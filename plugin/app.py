@@ -10,6 +10,7 @@ import sys
 from unicodedata import normalize
 from contextvars import ContextVar
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import uuid4
 
 from core import VERSION, commands, config, paths, plugins
@@ -278,6 +279,32 @@ def pin_chats(ids, inherit=False):
             config.write(file, json.dumps(local, indent=2) + "\n")
 
 
+def public_url(url):
+    if not url:
+        return ""
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme in ("http", "https") and parts.hostname and parts.username is None
+                and not parts.query and not parts.fragment and not re.search(r"\s", url)):
+            return url
+    except ValueError:
+        pass
+    return None
+
+
+def url_field(provider, root, local):
+    if "url" not in provider.ask or provider.api == "codex":
+        return {}
+    name = provider.name
+    default = llm.PRESETS.get(name, {}).get("url", "")
+    for file, layer in config.layers.items():
+        if file.parent == root or (root == paths.personal() and file.parent != paths.ROOT):
+            continue
+        default = layer.get("providers", {}).get(name, {}).get("url", default)
+    url = local.get("providers", {}).get(name, {}).get("url", "")
+    return {"url": public_url(url), "defaultUrl": public_url(default) or ""}
+
+
 def write_settings(root, data, sessions=None):
     config.local = root
     if data.get("inherit"):
@@ -306,10 +333,20 @@ def write_settings(root, data, sessions=None):
             raise ValueError("This provider needs a single-line environment key setting.")
         variable = "A0_APP_" + re.sub(r"\W", "_", provider.name).upper() + "_KEY"
         values["providers"] = {provider.name: {"key": "$" + variable}}
+    edit_url = "url" in provider.ask and "url" in data and provider.api != "codex"
+    if edit_url:
+        url = public_url(data["url"].strip())
+        if url is None:
+            raise ValueError("Enter an HTTP or HTTPS API URL without credentials, query or fragment.")
     if sessions:
         pin_chats(sessions, inherit=True)
     if "providers" in values:
         config.set_env(variable, key)
+    if edit_url:
+        if url:
+            values.setdefault("providers", {provider.name: {}})[provider.name]["url"] = url
+        else:
+            config.forget("providers", provider.name, "url")
     config.save(values)
     return model_settings(values) if "context" in values else model_pair(values)
 
@@ -372,7 +409,7 @@ def inspect(root, uid):
         own=model_pair(local),
         limits=model_settings(settings if root != paths.personal() or uid else local)["context"],
         signedIn=signed_in(),
-        providers={k: {"title": p.title, "codex": p.api == "codex",
+        providers={k: {"title": p.title, "codex": p.api == "codex", **url_field(p, root, local),
                        "configured": p.key.startswith("$") and bool(os.getenv(p.key[1:]))}
                    for k, p in providers.items()},
         instructions=instructions.read_text() if instructions.exists() else "",

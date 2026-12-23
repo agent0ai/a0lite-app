@@ -1916,6 +1916,7 @@ async function settings(scoped, p = project, selected, owner) {
     title,
     `<p id="scope"></p><label>Provider<select id="provider"></select></label>
     <div id="account" hidden><div class="row"><small id="status"></small><button id="login"></button></div></div>
+    <label id="urlField" hidden>API URL<input id="apiUrl" type="url" autocomplete="off" spellcheck="false"></label>
     <label id="modelField">Model ID<input id="modelId" placeholder="Provider’s exact model ID" list="models"><datalist id="models"></datalist></label>
     <div id="limits" class="row">
       <label>Compact at (tokens)<input id="compactAt" inputmode="numeric"></label>
@@ -1962,7 +1963,10 @@ async function settings(scoped, p = project, selected, owner) {
     if (modal.open && device.isConnected) await settings(scoped, p, provider.value, owner);
   };
   const hint = async () => {
-    const codex = s.providers[provider.value]?.codex;
+    const { codex, url, defaultUrl } = s.providers[provider.value] || {};
+    $('urlField').hidden = defaultUrl === undefined;
+    $('apiUrl').placeholder = defaultUrl || '';
+    $('apiUrl').value = url || '';
     $('apiKey').hidden = codex;
     $('account').hidden = !codex;
     $('limits').hidden = $('modelField').hidden = $('apply').disabled = codex && !s.signedIn;
@@ -2002,6 +2006,7 @@ async function settings(scoped, p = project, selected, owner) {
       save();
     }
     if (!provider.isConnected || !modal.open) return;
+    const url = $('apiUrl').value.trim();
     await request({
       action: 'settings', composer: !!owner, session: owner?.session,
       sessions: owner ? sessions(p) : undefined,
@@ -2009,6 +2014,7 @@ async function settings(scoped, p = project, selected, owner) {
       model: $('modelId').value,
       limits: { compact: $('compactAt').value.trim(), limit: $('totalLimit').value.trim() },
       key: $('key').value,
+      url: url || s.providers[provider.value]?.url != null ? url : undefined,
       inherit,
     });
     await refresh();

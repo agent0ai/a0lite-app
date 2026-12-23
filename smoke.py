@@ -54,6 +54,19 @@ with tempfile.TemporaryDirectory() as tmp:
     else:
         raise AssertionError('Invalid context limits accepted')
     assert state(cwd=tmp)['model'] == 'first'
+    assert 'defaultUrl' not in initial['providers']['openrouter']
+    assert initial['providers']['ollama']['defaultUrl'] == 'http://localhost:11434/v1'
+    endpoint = 'http://localhost:4321/v1'
+    state(action='settings', provider='ollama', model='test', url=endpoint)
+    assert state(project=True)['providers']['ollama']['defaultUrl'] == endpoint
+    state(action='settings', project=True, provider='ollama', model='test', url=endpoint + '/local', key='synthetic')
+    assert state(project=True)['providers']['ollama']['url'] == endpoint + '/local'
+    assert state()['providers']['ollama']['url'] == endpoint
+    state(action='settings', project=True, provider='ollama', model='test', url='')
+    restored = state(project=True)['providers']['ollama']
+    assert restored['configured'] and not restored['url'] and restored['defaultUrl'] == endpoint
+    state(action='settings', provider='ollama', model='test', url='')
+    assert state()['providers']['ollama']['defaultUrl'] == 'http://localhost:11434/v1'
     state(action='settings', project=True, inherit=True)
     state(action='settings', provider='openrouter', model='shared')
     state(action='settings', project=True, provider='openai', model='private')
